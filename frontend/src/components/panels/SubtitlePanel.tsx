@@ -42,6 +42,8 @@ const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   backgroundBoxOpacity: 60,
   karaokeStyle: false,
   karaokeHighlightColor: '#FFD700',
+  maxDurationSeconds: 7,
+  maxCharacters: 90,
 }
 
 export function SubtitlePanel() {
@@ -78,7 +80,12 @@ export function SubtitlePanel() {
       const res = await fetch('/api/transcribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mediaId: track.mediaId, lyrics: hasLyrics ? lyrics : undefined }),
+        body: JSON.stringify({
+          mediaId: track.mediaId,
+          lyrics: hasLyrics ? lyrics : undefined,
+          maxDurationSeconds: sub?.maxDurationSeconds ?? DEFAULT_SUBTITLE_CONFIG.maxDurationSeconds,
+          maxCharacters: sub?.maxCharacters ?? DEFAULT_SUBTITLE_CONFIG.maxCharacters,
+        }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error ?? 'Error al transcribir')
@@ -186,6 +193,25 @@ export function SubtitlePanel() {
                 />
               </div>
             )}
+
+            <Slider
+              label="Duración máxima por segmento"
+              min={2} max={15} step={0.5}
+              value={sub.maxDurationSeconds ?? DEFAULT_SUBTITLE_CONFIG.maxDurationSeconds!}
+              displayValue={`${sub.maxDurationSeconds ?? DEFAULT_SUBTITLE_CONFIG.maxDurationSeconds}s`}
+              onChange={(e) => updateConfig({ maxDurationSeconds: parseFloat(e.target.value) })}
+            />
+            <Slider
+              label="Caracteres máximos por segmento"
+              min={20} max={200} step={5}
+              value={sub.maxCharacters ?? DEFAULT_SUBTITLE_CONFIG.maxCharacters!}
+              displayValue={sub.maxCharacters ?? DEFAULT_SUBTITLE_CONFIG.maxCharacters}
+              onChange={(e) => updateConfig({ maxCharacters: parseInt(e.target.value) })}
+            />
+            <p className="text-[10px] text-gray-500">
+              Whisper corta los segmentos por pausas de audio; estos límites los vuelven a
+              dividir para que no queden subtítulos muy largos.
+            </p>
 
             <Button
               variant="primary"

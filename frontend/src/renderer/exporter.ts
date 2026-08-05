@@ -7,7 +7,7 @@ import {
 } from 'mediabunny'
 import type { VideoConfig, AudioTrackConfig } from '../types/video'
 import { VideoRenderer } from './VideoRenderer'
-import { computeClipTimings, computeTotalFrames } from '../remotion/utils/timing'
+import { computeAudioWindow, computeTotalFrames } from '../remotion/utils/timing'
 
 export type ExportQuality = 'high' | 'medium' | 'low'
 
@@ -64,7 +64,9 @@ export async function exportVideo(
   let audioBuffer: AudioBuffer | null = null
   if (config.audioTrack) {
     onProgress?.({ phase: 'audio', progress: 0.05, message: 'Procesando audio...' })
-    const { startSeconds: audioStart, endSeconds: audioEnd } = computeAudioWindow(config)
+    const audioWindowFrames = computeAudioWindow(config.clips, projectTotalFrames)
+    const audioStart = audioWindowFrames.startFrame / projectFps
+    const audioEnd = audioWindowFrames.endFrame / projectFps
     audioBuffer = await prepareAudioBuffer(config.audioTrack, totalDurationSeconds, projectFps, audioStart, audioEnd)
   }
 
@@ -141,33 +143,6 @@ export async function exportVideo(
   const buffer = target.buffer
   if (!buffer) throw new Error('No se generó el buffer de video')
   return buffer
-}
-
-// ─── Audio window (exclude leading/trailing title clips) ──────────────────
-
-function computeAudioWindow(config: VideoConfig): { startSeconds: number; endSeconds: number } {
-  const timings = computeClipTimings(config.clips)
-  const totalFrames = config.totalFrames || computeTotalFrames(config.clips)
-  const fps = config.fps
-
-  let startFrame = 0
-  let endFrame = totalFrames
-
-  // Audio starts at the END of the last consecutive leading title clip
-  for (let i = 0; i < config.clips.length; i++) {
-    if (config.clips[i].type !== 'title') break
-    const t = timings[i]
-    startFrame = t.startFrame + t.durationFrames
-  }
-
-  // Audio ends at the END of the last non-title clip
-  for (let i = config.clips.length - 1; i >= 0; i--) {
-    if (config.clips[i].type !== 'title') {
-      const t = timings[i]; endFrame = t.startFrame + t.durationFrames; break
-    }
-  }
-
-  return { startSeconds: startFrame / fps, endSeconds: endFrame / fps }
 }
 
 // ─── Audio preparation ─────────────────────────────────────────────────────

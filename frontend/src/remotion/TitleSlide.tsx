@@ -185,7 +185,7 @@ export const TitleSlide: React.FC<Props> = ({ clip }) => {
               fontSize: clip.fontSize * 0.5,
               fontFamily: clip.fontFamily,
               color: clip.color,
-              marginTop: 16,
+              marginTop: Math.round(clip.fontSize * 0.35),
               opacity: 0.85,
             }}
           >

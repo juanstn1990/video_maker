@@ -3,6 +3,13 @@ import type { SubtitleConfig, Subtitle, SubtitleWord } from '../types/video'
 
 interface Props {
   config: SubtitleConfig
+  // Seconds to subtract from the raw composition frame before comparing
+  // against subtitle.startSeconds/endSeconds. Subtitles are timestamped
+  // relative to the original audio file, but the audio may start playing
+  // later on the timeline (e.g. after a leading title clip) and/or be
+  // trimmed at the start — this keeps captions locked to the audio instead
+  // of to frame 0 of the whole video.
+  audioOffsetSeconds?: number
 }
 
 function getActiveSubtitle(subtitles: Subtitle[], currentSeconds: number): Subtitle | null {
@@ -225,13 +232,13 @@ const SubtitleItem: React.FC<SubtitleItemProps> = ({ subtitle, config, fps, acti
   )
 }
 
-export const SubtitleLayer: React.FC<Props> = ({ config }) => {
+export const SubtitleLayer: React.FC<Props> = ({ config, audioOffsetSeconds = 0 }) => {
   const frame = useCurrentFrame()
   const { fps } = useVideoConfig()
 
   if (!config.enabled || config.subtitles.length === 0) return null
 
-  const currentSeconds = frame / fps
+  const currentSeconds = frame / fps - audioOffsetSeconds
   const active = getActiveSubtitle(config.subtitles, currentSeconds)
 
   if (!active) return null

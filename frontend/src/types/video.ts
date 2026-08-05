@@ -95,6 +95,8 @@ export interface SubtitleConfig {
   backgroundBoxOpacity?: number  // 0-100, default 60
   karaokeStyle?: boolean
   karaokeHighlightColor?: string // hex, default '#FFD700'
+  maxDurationSeconds?: number    // max length per auto-generated segment, default 7
+  maxCharacters?: number         // max chars per auto-generated segment, default 90
 }
 
 // ─── Clips ──────────────────────────────────────────────────────────────────

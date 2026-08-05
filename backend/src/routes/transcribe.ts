@@ -28,6 +28,64 @@ interface RawSegment {
   words?: SubtitleWord[]
 }
 
+const DEFAULT_MAX_DURATION_SECONDS = 7
+const DEFAULT_MAX_CHARACTERS = 90
+
+/**
+ * Whisper's own `segments` are cut by audio pauses (VAD), not by duration or
+ * length — a fluent monologue with no long silences can come back as one
+ * 15-20s segment. Since we already request word-level timestamps, re-chunk
+ * the words into shorter, subtitle-friendly segments instead of trusting
+ * Whisper's segment boundaries directly.
+ */
+function chunkWordsIntoSegments(
+  words: Array<{ word: string; start: number; end: number }>,
+  maxDurationSeconds: number,
+  maxCharacters: number,
+): RawSegment[] {
+  const segments: RawSegment[] = []
+  let bucket: Array<{ word: string; start: number; end: number }> = []
+
+  const flush = () => {
+    if (bucket.length === 0) return
+    const text = bucket
+      .map((w) => w.word.trim())
+      .join(' ')
+      .replace(/\s+([,.!?])/g, '$1')
+    segments.push({
+      startSeconds: bucket[0].start,
+      endSeconds: bucket[bucket.length - 1].end,
+      text,
+      words: bucket.map((w) => ({ text: w.word.trim(), startSeconds: w.start, endSeconds: w.end })),
+    })
+    bucket = []
+  }
+
+  for (const w of words) {
+    const bucketText = bucket.map((b) => b.word.trim()).join(' ')
+    const prospectiveDuration = bucket.length > 0 ? w.end - bucket[0].start : 0
+    const prospectiveChars = bucket.length > 0 ? bucketText.length + 1 + w.word.trim().length : w.word.trim().length
+
+    // Cutting the bucket before adding `w` if it would blow past either limit
+    if (bucket.length > 0 && (prospectiveDuration > maxDurationSeconds || prospectiveChars > maxCharacters)) {
+      flush()
+    }
+
+    bucket.push(w)
+
+    // Prefer to break on strong punctuation once the segment is reasonably
+    // long, so cuts land on natural sentence/clause boundaries.
+    const endsWithStrongPunctuation = /[.!?]$/.test(w.word.trim())
+    const currentDuration = w.end - bucket[0].start
+    if (endsWithStrongPunctuation && currentDuration >= maxDurationSeconds * 0.4) {
+      flush()
+    }
+  }
+  flush()
+
+  return segments
+}
+
 async function alignWithLyrics(
   client: OpenAI,
   rawSegments: RawSegment[],
@@ -62,11 +120,23 @@ Respond with ONLY a valid JSON object in this format:
 }
 
 transcribeRouter.post('/transcribe', async (req: Request, res: Response) => {
-  const { mediaId, lyrics } = req.body as { mediaId?: string; lyrics?: string }
+  const { mediaId, lyrics, maxDurationSeconds, maxCharacters } = req.body as {
+    mediaId?: string
+    lyrics?: string
+    maxDurationSeconds?: number
+    maxCharacters?: number
+  }
   if (!mediaId) {
     res.status(400).json({ error: 'Se requiere mediaId' })
     return
   }
+
+  const effectiveMaxDuration =
+    typeof maxDurationSeconds === 'number' && maxDurationSeconds > 0
+      ? maxDurationSeconds
+      : DEFAULT_MAX_DURATION_SECONDS
+  const effectiveMaxChars =
+    typeof maxCharacters === 'number' && maxCharacters > 0 ? maxCharacters : DEFAULT_MAX_CHARACTERS
 
   const apiKey = process.env.OPENAI_API_KEY
   if (!apiKey || apiKey.startsWith('sk-proj-REPLACE')) {
@@ -120,20 +190,18 @@ transcribeRouter.post('/transcribe', async (req: Request, res: Response) => {
       end: number
     }> | undefined
 
-    let rawSegments: RawSegment[] = whisperSegments.map((seg) => {
-      // Associate words that start within this segment's time range
-      const segWords: SubtitleWord[] = whisperWords
-        ? whisperWords
-            .filter((w) => w.start >= seg.start && w.start < seg.end)
-            .map((w) => ({ text: w.word.trim(), startSeconds: w.start, endSeconds: w.end }))
-        : []
-      return {
-        startSeconds: seg.start,
-        endSeconds: seg.end,
-        text: seg.text.trim(),
-        words: segWords.length > 0 ? segWords : undefined,
-      }
-    })
+    // Whisper's segments follow audio pauses, which can be much longer than a
+    // readable subtitle. When word-level timestamps are available, re-chunk
+    // them using the configured max duration/characters instead of trusting
+    // Whisper's segment boundaries directly.
+    let rawSegments: RawSegment[] =
+      whisperWords && whisperWords.length > 0
+        ? chunkWordsIntoSegments(whisperWords, effectiveMaxDuration, effectiveMaxChars)
+        : whisperSegments.map((seg) => ({
+            startSeconds: seg.start,
+            endSeconds: seg.end,
+            text: seg.text.trim(),
+          }))
 
     // Step 2: If lyrics provided, use GPT-4o to align and correct
     // Note: word timestamps are dropped when lyrics correction is applied

@@ -10,7 +10,7 @@ import type {
   Subtitle,
   ImageFitMode,
 } from '../types/video'
-import { computeClipTimings } from '../remotion/utils/timing'
+import { computeClipTimings, computeAudioOffsetSeconds } from '../remotion/utils/timing'
 import type { ClipTiming } from '../types/timeline'
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -61,6 +61,9 @@ export class VideoRenderer {
   private ctx: CanvasRenderingContext2D
   private config: VideoConfig
   private timings: ClipTiming[]
+  // Seconds to subtract before matching subtitles — keeps captions locked to
+  // wherever the audio actually plays (see computeAudioOffsetSeconds).
+  private audioOffsetSeconds: number
   private images = new Map<string, HTMLImageElement>()
   private videos = new Map<string, HTMLVideoElement>()
 
@@ -71,6 +74,7 @@ export class VideoRenderer {
     this.ctx = ctx
     this.config = config
     this.timings = computeClipTimings(config.clips)
+    this.audioOffsetSeconds = computeAudioOffsetSeconds(config)
   }
 
   async preload(onProgress?: (p: number) => void): Promise<void> {
@@ -158,7 +162,7 @@ export class VideoRenderer {
     }
 
     if (this.config.subtitleConfig?.enabled) {
-      this.drawSubtitles(this.config.subtitleConfig, absoluteFrame / this.config.fps, w, h)
+      this.drawSubtitles(this.config.subtitleConfig, absoluteFrame / this.config.fps - this.audioOffsetSeconds, w, h)
     }
   }
 
@@ -388,9 +392,11 @@ export class VideoRenderer {
 
     if (clip.subtext) {
       const subSize = clip.fontSize * 0.5
+      const gap = clip.fontSize * 0.35
       ctx.font = `${subSize}px ${clip.fontFamily}`
       ctx.globalAlpha = Math.max(0, opacity * 0.85)
-      ctx.fillText(clip.subtext, 0, totalTextHeight / 2 + 16)
+      // textBaseline is 'middle', so offset by half the subtext's own size too
+      ctx.fillText(clip.subtext, 0, totalTextHeight / 2 + gap + subSize / 2)
     }
 
     ctx.shadowBlur = 0

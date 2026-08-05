@@ -6,7 +6,7 @@ import { TitleSlide } from './TitleSlide'
 import { VideoSlide } from './VideoSlide'
 import { TextOverlayComponent } from './TextOverlay'
 import { SubtitleLayer } from './SubtitleLayer'
-import { computeClipTimings } from './utils/timing'
+import { computeClipTimings, computeAudioWindow, computeAudioOffsetSeconds } from './utils/timing'
 
 // Inject Google Fonts link once per document (works in preview; Chromium loads from cache on render)
 if (typeof document !== 'undefined' && !document.getElementById('gf-video-maker')) {
@@ -82,21 +82,20 @@ export const VideoSlideshow: React.FC<Props> = ({ config }) => {
   const { fps } = useVideoConfig()
   const timings = computeClipTimings(config.clips)
 
-  // Audio starts at the END of the last consecutive leading title clip
-  let audioStartFrame = 0
-  let audioEndFrame = config.totalFrames
-  for (let i = 0; i < config.clips.length; i++) {
-    if (config.clips[i].type !== 'title') break
-    const t = timings[i]
-    audioStartFrame = t.startFrame + t.durationFrames
-  }
-  // Audio ends at the END of the last non-title clip
-  for (let i = config.clips.length - 1; i >= 0; i--) {
-    if (config.clips[i].type !== 'title') {
-      const t = timings[i]; audioEndFrame = t.startFrame + t.durationFrames; break
-    }
-  }
+  const { startFrame: audioStartFrame, endFrame: audioEndFrame } = computeAudioWindow(
+    config.clips,
+    config.totalFrames,
+  )
   const audioDuration = Math.max(1, audioEndFrame - audioStartFrame)
+
+  // Subtitles are timestamped relative to the raw audio file (Whisper output).
+  // Shift them by however much the audio itself is shifted on the timeline —
+  // a leading title clip pushes audioStartFrame forward, and trimming the
+  // start of the audio (startFromSeconds) pulls it back — so captions stay
+  // locked to the audio instead of to frame 0 of the whole video. With no
+  // audio track, subtitles are authored against the timeline directly, so
+  // no offset is applied.
+  const audioOffsetSeconds = computeAudioOffsetSeconds(config)
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#000' }}>
@@ -152,7 +151,7 @@ export const VideoSlideshow: React.FC<Props> = ({ config }) => {
 
       {/* Global subtitles layer */}
       {config.subtitleConfig?.enabled && (
-        <SubtitleLayer config={config.subtitleConfig} />
+        <SubtitleLayer config={config.subtitleConfig} audioOffsetSeconds={audioOffsetSeconds} />
       )}
     </AbsoluteFill>
   )
