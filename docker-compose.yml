@@ -6,11 +6,21 @@ services:
       - "80:3001"
     env_file:
       - .env
+    environment:
+      # Rutas DENTRO del contenedor. Se mantienen las de siempre
+      # (/tmp/vm_uploads) a propósito: watermark_records.input_path /
+      # output_path guardan rutas absolutas, así que cambiarlas dejaría a los
+      # registros viejos sin archivo en disco.
+      UPLOADS_DIR: /tmp/vm_uploads
+      RENDERS_DIR: /tmp/vm_renders
+      RULETA_CODES_FILE: /data/ruleta/ruleta-codes.json
     volumes:
-      - uploads_data:/tmp/vm_uploads
-      - renders_data:/tmp/vm_renders
+      # Bind mounts a ./storage: sobreviven a `docker compose down -v` y a que
+      # cambie el nombre del proyecto compose, y se respaldan con un tar/rsync.
+      # NOTA: esto sólo aplica si desplegás con este compose. EasyPanel ignora
+      # este archivo — allí los montajes se configuran en la pestaña "Mounts"
+      # del servicio, con las mismas rutas de destino que están acá abajo.
+      - ./storage/uploads:/tmp/vm_uploads
+      - ./storage/renders:/tmp/vm_renders
+      - ./storage/ruleta:/data/ruleta
     restart: unless-stopped
-
-volumes:
-  uploads_data:
-  renders_data:

@@ -5,7 +5,10 @@ import crypto from 'crypto'
 
 const router = Router()
 
-const CODES_FILE = path.resolve(__dirname, '../../data/ruleta-codes.json')
+// Por defecto vive dentro de la imagen (backend/data/), o sea que se pierde en
+// cada rebuild. En Docker apuntalo a un volumen con RULETA_CODES_FILE.
+const CODES_FILE =
+  process.env.RULETA_CODES_FILE || path.resolve(__dirname, '../../data/ruleta-codes.json')
 
 interface RuletaCode {
   code: string

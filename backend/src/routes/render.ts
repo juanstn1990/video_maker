@@ -6,7 +6,7 @@ import fs from 'fs'
 import { v4 as uuidv4 } from 'uuid'
 import type { VideoConfig } from '../types/video'
 
-export const RENDERS_DIR = '/tmp/vm_renders'
+export const RENDERS_DIR = process.env.RENDERS_DIR || '/tmp/vm_renders'
 fs.mkdirSync(RENDERS_DIR, { recursive: true })
 
 interface Job {

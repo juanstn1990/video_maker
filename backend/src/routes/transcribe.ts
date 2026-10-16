@@ -119,6 +119,26 @@ Respond with ONLY a valid JSON object in this format:
   return parsed.segments
 }
 
+/**
+ * Diagnóstico, una sola vez por proceso. Si OpenAI devuelve 401 en producción
+ * esta línea en los logs del deploy dice (a) si el contenedor ve la misma key
+ * que local — largo/prefijo/sufijo, nunca la key entera — y (b) a qué host
+ * está saliendo: la plataforma puede inyectar OPENAI_BASE_URL apuntando a un
+ * gateway que rechaza la autenticación, o a http:// (el redirect a https
+ * descarta el header Authorization).
+ */
+let diagnosticoLogueado = false
+function logOpenAIDiagnostico(apiKey: string, baseURL: string) {
+  if (diagnosticoLogueado) return
+  diagnosticoLogueado = true
+  const crudo = process.env.OPENAI_API_KEY ?? ''
+  const sucia = crudo !== apiKey ? ' (OJO: venía con comillas o espacios, se limpiaron)' : ''
+  console.log(
+    `OpenAI: key len=${apiKey.length} prefijo=${apiKey.slice(0, 8)} ` +
+      `sufijo=${apiKey.slice(-4)}${sucia} | baseURL=${baseURL}`,
+  )
+}
+
 transcribeRouter.post('/transcribe', async (req: Request, res: Response) => {
   const { mediaId, lyrics, maxDurationSeconds, maxCharacters } = req.body as {
     mediaId?: string
@@ -138,7 +158,10 @@ transcribeRouter.post('/transcribe', async (req: Request, res: Response) => {
   const effectiveMaxChars =
     typeof maxCharacters === 'number' && maxCharacters > 0 ? maxCharacters : DEFAULT_MAX_CHARACTERS
 
-  const apiKey = process.env.OPENAI_API_KEY
+  // Sanitizamos la key: al pegarla en el panel del deploy es fácil que quede
+  // con comillas o un salto de línea alrededor, y eso rompe el header
+  // Authorization sin que el valor deje de ser "truthy".
+  const apiKey = (process.env.OPENAI_API_KEY ?? '').trim().replace(/^['\"]|['\"]$/g, '')
   if (!apiKey || apiKey.startsWith('sk-proj-REPLACE')) {
     res.status(500).json({ error: 'OPENAI_API_KEY no configurada en backend/.env' })
     return
@@ -156,6 +179,7 @@ transcribeRouter.post('/transcribe', async (req: Request, res: Response) => {
 
   try {
     const client = new OpenAI({ apiKey })
+    logOpenAIDiagnostico(apiKey, String(client.baseURL))
 
     // Step 1: Transcribe with Whisper (request both segment & word timestamps)
     const response = await (client.audio.transcriptions.create as Function)({
@@ -223,6 +247,15 @@ transcribeRouter.post('/transcribe', async (req: Request, res: Response) => {
     res.json({ subtitles, corrected })
   } catch (err: any) {
     console.error('Error transcribiendo audio:', err)
+    if (err?.status === 401) {
+      res.status(500).json({
+        error:
+          'OpenAI rechazó la autenticación (401): la OPENAI_API_KEY que ve el ' +
+          'contenedor no es válida o no está llegando en el header. Revisá la ' +
+          'variable en el panel del deploy y la línea "OpenAI:" en los logs.',
+      })
+      return
+    }
     const message = err?.message ?? 'Error al transcribir'
     res.status(500).json({ error: message })
   }

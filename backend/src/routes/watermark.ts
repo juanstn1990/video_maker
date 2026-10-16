@@ -6,6 +6,7 @@ import { execFile } from 'child_process'
 import { v4 as uuidv4 } from 'uuid'
 import { UPLOADS_DIR } from './upload'
 import { pool } from '../db'
+import { sendAudioBuffer } from '../utils/audioResponse'
 
 const router = Router()
 
@@ -149,15 +150,28 @@ function processWatermark(
 
           jobs[jobId] = { status: 'done', progress: 100, message: 'Listo', outputPath, outputName }
 
-          // Save record to PostgreSQL
+          // Save the actual file bytes to PostgreSQL too. The disk copy
+          // stays — it's the fast path for playback/download (no network
+          // round-trip to the DB); Postgres is the backup that keeps
+          // working even if the disk/volume is ever wiped, just slower.
           try {
+            const inputData = fs.readFileSync(inputPath)
+            const outputData = fs.readFileSync(outputPath)
             await pool.query(
-              `INSERT INTO watermark_records (job_id, phone, song_name, output_filename, output_path, input_path)
-               VALUES ($1, $2, $3, $4, $5, $6)`,
-              [jobId, phone, songName, outputName, outputPath, inputPath],
+              `INSERT INTO watermark_records
+                 (job_id, phone, song_name, output_filename, output_path, input_path, input_data, output_data)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+              [jobId, phone, songName, outputName, outputPath, inputPath, inputData, outputData],
             )
           } catch (dbErr) {
             console.error('Error guardando en DB:', dbErr)
+            jobs[jobId] = {
+              status: 'done',
+              progress: 100,
+              message: 'Listo, pero no se pudo guardar en la Biblioteca (revisa la conexión a la base de datos)',
+              outputPath,
+              outputName,
+            }
           }
         },
       )
@@ -175,13 +189,36 @@ router.get('/watermark/status/:jobId', (req, res) => {
   res.json(safe)
 })
 
-router.get('/watermark/download/:jobId', (req, res) => {
-  const job = jobs[req.params.jobId]
-  if (!job || job.status !== 'done' || !job.outputPath) {
+router.get('/watermark/download/:jobId', async (req, res) => {
+  const jobId = req.params.jobId
+  const job = jobs[jobId]
+  if (!job || job.status !== 'done') {
     res.status(404).json({ error: 'Archivo no disponible' })
     return
   }
-  res.download(job.outputPath, job.outputName ?? 'watermarked.mp3')
+
+  // Fast path: serve straight from disk (no network round-trip to Postgres).
+  if (job.outputPath && fs.existsSync(job.outputPath)) {
+    res.download(job.outputPath, job.outputName ?? 'watermarked.mp3')
+    return
+  }
+
+  // Fallback: disk copy is gone for some reason — serve from Postgres instead.
+  try {
+    const result = await pool.query(
+      `SELECT output_data, output_filename FROM watermark_records WHERE job_id = $1`,
+      [jobId],
+    )
+    const row = result.rows[0]
+    if (row?.output_data) {
+      sendAudioBuffer(req, res, row.output_data, row.output_filename, 'attachment')
+      return
+    }
+  } catch (err) {
+    console.error('Error leyendo archivo de la DB:', err)
+  }
+
+  res.status(404).json({ error: 'Archivo no disponible' })
 })
 
 export { router as watermarkRouter }

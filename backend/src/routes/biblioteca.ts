@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import { pool } from '../db'
+import { sendAudioBuffer } from '../utils/audioResponse'
 
 const router = Router()
 
@@ -86,7 +87,8 @@ router.get('/biblioteca/stream/:id', async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT input_path, output_path, output_filename FROM watermark_records WHERE id = $1`,
+      `SELECT input_path, output_path, output_filename, input_data, output_data
+       FROM watermark_records WHERE id = $1`,
       [id],
     )
 
@@ -95,22 +97,30 @@ router.get('/biblioteca/stream/:id', async (req, res) => {
       return
     }
 
-    const { input_path, output_path, output_filename } = result.rows[0]
-    const filePath = (input_path && fs.existsSync(input_path)) ? input_path : output_path
+    const { input_path, output_path, output_filename, input_data, output_data } = result.rows[0]
+    const cleanFilename = output_filename.replace(/^watermarked_/, '')
 
-    if (!filePath || !fs.existsSync(filePath)) {
-      res.status(410).json({ error: 'El archivo ya no existe en el servidor' })
+    // Fast path: serve straight from disk (no network round-trip to Postgres).
+    const filePath = (input_path && fs.existsSync(input_path)) ? input_path : output_path
+    if (filePath && fs.existsSync(filePath)) {
+      res.setHeader('Content-Disposition', 'inline')
+      res.setHeader('Accept-Ranges', 'bytes')
+      res.sendFile(filePath, (err) => {
+        if (err && !res.headersSent) {
+          res.status(500).json({ error: 'Error al transmitir archivo' })
+        }
+      })
       return
     }
 
-    res.setHeader('Content-Disposition', 'inline')
-    res.setHeader('Accept-Ranges', 'bytes')
-    // Serve with range support so the browser audio player can seek
-    res.sendFile(filePath, (err) => {
-      if (err && !res.headersSent) {
-        res.status(500).json({ error: 'Error al transmitir archivo' })
-      }
-    })
+    // Fallback: disk copy is gone — serve the bytes stored in Postgres instead.
+    const data: Buffer | null = input_data ?? output_data
+    if (data) {
+      sendAudioBuffer(req, res, data, cleanFilename, 'inline')
+      return
+    }
+
+    res.status(410).json({ error: 'El archivo ya no existe en el servidor' })
   } catch (err) {
     console.error('Error en stream:', err)
     res.status(500).json({ error: 'Error al transmitir archivo' })
@@ -127,7 +137,8 @@ router.get('/biblioteca/download/:token', async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT input_path, output_path, output_filename FROM watermark_records WHERE id = $1`,
+      `SELECT input_path, output_path, output_filename, input_data, output_data
+       FROM watermark_records WHERE id = $1`,
       [id],
     )
 
@@ -136,19 +147,25 @@ router.get('/biblioteca/download/:token', async (req, res) => {
       return
     }
 
-    const { input_path, output_path, output_filename } = result.rows[0]
+    const { input_path, output_path, output_filename, input_data, output_data } = result.rows[0]
+    // Strip "watermarked_" prefix from download name
+    const cleanFilename = output_filename.replace(/^watermarked_/, '')
 
-    // Prefer original clean file; fall back to watermarked for old records
+    // Fast path: serve straight from disk (no network round-trip to Postgres).
     const filePath = (input_path && fs.existsSync(input_path)) ? input_path : output_path
-
-    if (!filePath || !fs.existsSync(filePath)) {
-      res.status(410).json({ error: 'El archivo ya no existe en el servidor' })
+    if (filePath && fs.existsSync(filePath)) {
+      res.download(filePath, cleanFilename)
       return
     }
 
-    // Strip "watermarked_" prefix from download name
-    const cleanFilename = output_filename.replace(/^watermarked_/, '')
-    res.download(filePath, cleanFilename)
+    // Fallback: disk copy is gone — serve the bytes stored in Postgres instead.
+    const data: Buffer | null = input_data ?? output_data
+    if (data) {
+      sendAudioBuffer(req, res, data, cleanFilename, 'attachment')
+      return
+    }
+
+    res.status(410).json({ error: 'El archivo ya no existe en el servidor' })
   } catch (err) {
     console.error('Error en descarga:', err)
     res.status(500).json({ error: 'Error al descargar archivo' })

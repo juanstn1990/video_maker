@@ -10,7 +10,13 @@ import type { UploadResponse } from '../types/api'
 
 const execFileAsync = promisify(execFile)
 
-export const UPLOADS_DIR = '/tmp/vm_uploads'
+// Persistent storage. En Docker esto debe apuntar a un volumen montado, si no
+// cada `docker compose up --build` arranca con el directorio vacío y la
+// Biblioteca se queda sin los archivos en disco (ver docker-compose.yml).
+// OJO: la ruta se guarda tal cual en watermark_records.input_path/output_path,
+// así que si la cambiás, las filas viejas dejan de resolver en disco y caen al
+// fallback de bytes en Postgres.
+export const UPLOADS_DIR = process.env.UPLOADS_DIR || '/tmp/vm_uploads'
 fs.mkdirSync(UPLOADS_DIR, { recursive: true })
 
 const storage = multer.diskStorage({
@@ -60,7 +66,11 @@ uploadRouter.post('/upload', upload.single('file'), async (req: Request, res: Re
   const mediaId = path.basename(file.filename, path.extname(file.filename))
   const fileUrl = `/uploads/${file.filename}`
   const isImage = file.mimetype.startsWith('image/')
-  const ext = path.extname(file.originalname).toLowerCase()
+  // Fix multer's latin1 mis-decoding of UTF-8 filenames (e.g. "LeÃ³n" -> "Leon"
+  // con tilde). El archivo en disco se guarda por uuid, pero este nombre es el
+  // que ve el usuario en el editor. Mismo arreglo que en watermark.ts.
+  const originalName = Buffer.from(file.originalname || '', 'binary').toString('utf8')
+  const ext = path.extname(originalName).toLowerCase()
   const AUDIO_EXTENSIONS = new Set(['.mp3', '.mp2', '.mpeg', '.mpg', '.m4a', '.ogg', '.wav', '.flac', '.aac', '.wma', '.opus'])
   const isAudio = file.mimetype.startsWith('audio/') || AUDIO_EXTENSIONS.has(ext)
   const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.avi', '.mkv', '.m4v', '.3gp'])
@@ -94,7 +104,7 @@ uploadRouter.post('/upload', upload.single('file'), async (req: Request, res: Re
 
       const response: UploadResponse = {
         mediaId,
-        filename: file.originalname,
+        filename: originalName,
         url: `/uploads/${webFilename}`,
         type: 'image',
         width: meta.width,
@@ -105,7 +115,7 @@ uploadRouter.post('/upload', upload.single('file'), async (req: Request, res: Re
     } else if (isAudio) {
       const response: UploadResponse = {
         mediaId,
-        filename: file.originalname,
+        filename: originalName,
         url: fileUrl,
         type: 'audio',
       }
@@ -125,7 +135,7 @@ uploadRouter.post('/upload', upload.single('file'), async (req: Request, res: Re
 
       const response: UploadResponse = {
         mediaId,
-        filename: file.originalname,
+        filename: originalName,
         url: fileUrl,
         type: 'video',
         durationSeconds,
