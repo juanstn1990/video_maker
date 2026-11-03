@@ -110,7 +110,9 @@ interface BaseClip {
   textOverlays: TextOverlay[]
 }
 
-export type ImageFitMode = 'cover' | 'contain' | 'fill'
+// 'blur' = imagen completa al frente, con una copia de ella misma
+// desenfocada y ampliada rellenando el fondo (ver constants/imageFit.ts).
+export type ImageFitMode = 'cover' | 'contain' | 'fill' | 'blur'
 
 export interface ImageClipConfig extends BaseClip {
   type: 'image'

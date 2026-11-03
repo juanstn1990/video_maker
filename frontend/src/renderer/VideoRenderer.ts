@@ -11,6 +11,7 @@ import type {
   ImageFitMode,
 } from '../types/video'
 import { computeClipTimings, computeAudioOffsetSeconds } from '../remotion/utils/timing'
+import { BLUR_BACKDROP, blurBackdropRadius } from '../constants/imageFit'
 import type { ClipTiming } from '../types/timeline'
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -251,6 +252,7 @@ export class VideoRenderer {
     const effectiveTx = kbTx + (cropX * 100) / effectiveScale
     const effectiveTy = kbTy + (cropY * 100) / effectiveScale
 
+    const fitMode = clip.fitMode ?? 'cover'
     const { ctx } = this
     ctx.save()
 
@@ -260,13 +262,19 @@ export class VideoRenderer {
     if (clip.saturation !== 0) filterParts.push(`saturate(${1 + clip.saturation})`)
     if (filterParts.length) ctx.filter = filterParts.join(' ')
 
+    // El fondo desenfocado va ANTES de la transformación: en ImageSlide está
+    // fuera del transform, así que el Ken Burns y el zoom mueven sólo la imagen
+    // de adelante. Si se dibujara adentro, un zoom menor al 100% lo achicaría
+    // y dejaría bordes negros sólo en el video exportado.
+    if (fitMode === 'blur') this.drawBlurBackdrop(img, w, h)
+
     // Replicate CSS: transform-origin center; rotate → scale → translate
     ctx.translate(w / 2, h / 2)
     if (rotation) ctx.rotate(rotation * Math.PI / 180)
     ctx.scale(effectiveScale, effectiveScale)
     ctx.translate((effectiveTx / 100) * w, (effectiveTy / 100) * h)
 
-    this.drawImageFit(img, -w / 2, -h / 2, w, h, clip.fitMode ?? 'cover')
+    this.drawImageFit(img, -w / 2, -h / 2, w, h, fitMode === 'blur' ? 'contain' : fitMode)
 
     ctx.restore()
     ctx.filter = 'none'
@@ -291,7 +299,9 @@ export class VideoRenderer {
     }
 
     this.ctx.save()
-    this.drawImageFit(video, 0, 0, w, h, clip.fitMode ?? 'cover')
+    // Igual que VideoSlide: 'blur' sólo está implementado para imágenes.
+    const videoFit = clip.fitMode === 'blur' ? 'contain' : clip.fitMode ?? 'cover'
+    this.drawImageFit(video, 0, 0, w, h, videoFit)
     this.ctx.restore()
   }
 
@@ -417,29 +427,69 @@ export class VideoRenderer {
     if (!srcW || !srcH) { ctx.drawImage(source, x, y, w, h); return }
 
     const srcAR = srcW / srcH
-    const dstAR = w / h
 
     if (fitMode === 'contain') {
-      if (srcAR > dstAR) {
-        const dh = w / srcAR
-        ctx.drawImage(source, x, y + (h - dh) / 2, w, dh)
-      } else {
-        const dw = h * srcAR
-        ctx.drawImage(source, x + (w - dw) / 2, y, dw, h)
-      }
+      this.drawContain(source, x, y, w, h, srcAR)
     } else if (fitMode === 'fill') {
       ctx.drawImage(source, x, y, w, h)
     } else {
-      // cover
-      if (srcAR > dstAR) {
-        const cropW = srcH * dstAR
-        const sx = (srcW - cropW) / 2
-        ctx.drawImage(source, sx, 0, cropW, srcH, x, y, w, h)
-      } else {
-        const cropH = srcW / dstAR
-        const sy = (srcH - cropH) / 2
-        ctx.drawImage(source, 0, sy, srcW, cropH, x, y, w, h)
-      }
+      this.drawCover(source, x, y, w, h, srcW, srcH)
+    }
+  }
+
+  /**
+   * El fondo del modo 'blur': la misma imagen recortada a pantalla completa,
+   * ampliada un poco y desenfocada. Espejo del <Img> de fondo de ImageSlide.
+   * Conserva el filtro que ya traía el clip (brillo/contraste/saturación) para
+   * que el fondo reciba los mismos ajustes que la imagen de adelante.
+   */
+  private drawBlurBackdrop(
+    source: HTMLImageElement | HTMLVideoElement,
+    w: number, h: number,
+  ): void {
+    const { ctx } = this
+    const srcW = source instanceof HTMLImageElement ? source.naturalWidth : source.videoWidth
+    const srcH = source instanceof HTMLImageElement ? source.naturalHeight : source.videoHeight
+    if (!srcW || !srcH) return
+
+    const baseFilter = ctx.filter && ctx.filter !== 'none' ? `${ctx.filter} ` : ''
+    const bw = w * BLUR_BACKDROP.scale
+    const bh = h * BLUR_BACKDROP.scale
+    ctx.save()
+    ctx.filter =
+      `${baseFilter}blur(${blurBackdropRadius(w)}px) brightness(${BLUR_BACKDROP.brightness})`
+    this.drawCover(source, -(bw - w) / 2, -(bh - h) / 2, bw, bh, srcW, srcH)
+    ctx.restore()
+  }
+
+  /** La imagen entera dentro del rectángulo, centrada, sin recortar. */
+  private drawContain(
+    source: HTMLImageElement | HTMLVideoElement,
+    x: number, y: number, w: number, h: number,
+    srcAR: number,
+  ): void {
+    if (srcAR > w / h) {
+      const dh = w / srcAR
+      this.ctx.drawImage(source, x, y + (h - dh) / 2, w, dh)
+    } else {
+      const dw = h * srcAR
+      this.ctx.drawImage(source, x + (w - dw) / 2, y, dw, h)
+    }
+  }
+
+  /** El rectángulo lleno, recortando la imagen por el lado que sobra. */
+  private drawCover(
+    source: HTMLImageElement | HTMLVideoElement,
+    x: number, y: number, w: number, h: number,
+    srcW: number, srcH: number,
+  ): void {
+    const dstAR = w / h
+    if (srcW / srcH > dstAR) {
+      const cropW = srcH * dstAR
+      this.ctx.drawImage(source, (srcW - cropW) / 2, 0, cropW, srcH, x, y, w, h)
+    } else {
+      const cropH = srcW / dstAR
+      this.ctx.drawImage(source, 0, (srcH - cropH) / 2, srcW, cropH, x, y, w, h)
     }
   }
 

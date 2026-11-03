@@ -1,6 +1,7 @@
-import { AbsoluteFill, Img, useCurrentFrame } from 'remotion'
+import { AbsoluteFill, Img, useCurrentFrame, useVideoConfig } from 'remotion'
 import type { ImageClipConfig } from '../types/video'
 import { applyKenBurns } from './utils/kenBurns'
+import { BLUR_BACKDROP, blurBackdropRadius } from '../constants/imageFit'
 
 interface Props {
   clip: ImageClipConfig
@@ -8,6 +9,7 @@ interface Props {
 
 export const ImageSlide: React.FC<Props> = ({ clip }) => {
   const frame = useCurrentFrame()
+  const { width: canvasWidth } = useVideoConfig()
   const { scale: kbScale, translateX: kbTx, translateY: kbTy } = applyKenBurns(
     clip.kenBurns,
     frame,
@@ -31,14 +33,34 @@ export const ImageSlide: React.FC<Props> = ({ clip }) => {
     clip.saturation !== 0 ? `saturate(${1 + clip.saturation})` : '',
   ].filter(Boolean).join(' ') || 'none'
 
+  // En modo 'blur' la imagen se muestra entera ('contain') y el vacío que
+  // deja a los costados (o arriba y abajo) lo llena una copia de ella misma
+  // desenfocada, en vez de barras negras.
+  const fitMode = clip.fitMode ?? 'cover'
+  const useBlurBackdrop = fitMode === 'blur'
+
   return (
     <AbsoluteFill style={{ overflow: 'hidden', backgroundColor: '#000' }}>
+      {useBlurBackdrop && (
+        <Img
+          src={clip.mediaUrl}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            transform: `scale(${BLUR_BACKDROP.scale})`,
+            filter: `blur(${blurBackdropRadius(canvasWidth)}px) brightness(${BLUR_BACKDROP.brightness})`,
+          }}
+        />
+      )}
       <Img
         src={clip.mediaUrl}
         style={{
           width: '100%',
           height: '100%',
-          objectFit: clip.fitMode ?? 'cover',
+          objectFit: useBlurBackdrop ? 'contain' : fitMode,
           transform: `rotate(${rotation}deg) scale(${effectiveScale}) translate(${effectiveTx}%, ${effectiveTy}%)`,
           transformOrigin: 'center center',
           filter: filters,

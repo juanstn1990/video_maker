@@ -98,9 +98,10 @@ export function ImageClipPanel({ clip }: Props) {
         {/* Fit mode */}
         <div>
           <label className="text-[10px] text-gray-500 uppercase tracking-wider block mb-1">Ajuste de imagen</label>
-          <div className="grid grid-cols-3 gap-1">
+          <div className="grid grid-cols-2 gap-1">
             {([
               { value: 'cover', label: 'Recortar', desc: 'Llena el encuadre (recorta)' },
+              { value: 'blur', label: 'Fondo difuso', desc: 'Imagen completa, con el fondo desenfocado' },
               { value: 'contain', label: 'Completa', desc: 'Imagen completa (barras negras)' },
               { value: 'fill', label: 'Estirar', desc: 'Estira para llenar' },
             ] as { value: ImageFitMode; label: string; desc: string }[]).map((opt) => (

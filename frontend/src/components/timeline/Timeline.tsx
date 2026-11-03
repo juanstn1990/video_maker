@@ -51,8 +51,15 @@ export function Timeline() {
     const raw = e.dataTransfer.getData('images-data')
     if (!raw) return
     try {
-      const items = JSON.parse(raw) as Array<{ mediaId: string; url: string }>
-      addImageClips(items.map((i) => ({ mediaId: i.mediaId, mediaUrl: i.url })))
+      const items = JSON.parse(raw) as Array<{
+        mediaId: string
+        url: string
+        width?: number
+        height?: number
+      }>
+      addImageClips(
+        items.map((i) => ({ mediaId: i.mediaId, mediaUrl: i.url, width: i.width, height: i.height })),
+      )
     } catch {}
   }
 

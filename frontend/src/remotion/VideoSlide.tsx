@@ -17,7 +17,9 @@ export const VideoSlide: React.FC<Props> = ({ clip }) => {
         style={{
           width: '100%',
           height: '100%',
-          objectFit: clip.fitMode ?? 'cover',
+          // El fondo desenfocado sólo está implementado para imágenes; en
+          // video 'blur' se degrada a mostrar el clip entero.
+          objectFit: clip.fitMode === 'blur' ? 'contain' : clip.fitMode ?? 'cover',
         }}
       />
     </AbsoluteFill>

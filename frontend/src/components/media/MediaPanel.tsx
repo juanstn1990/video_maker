@@ -67,7 +67,14 @@ export function MediaPanel() {
 
   function addSelected() {
     const toAdd = images.filter((img) => selectedIds.has(img.mediaId))
-    addImageClips(toAdd.map((img) => ({ mediaId: img.mediaId, mediaUrl: img.url })))
+    addImageClips(
+      toAdd.map((img) => ({
+        mediaId: img.mediaId,
+        mediaUrl: img.url,
+        width: img.width,
+        height: img.height,
+      })),
+    )
     setSelectedIds(new Set())
   }
 
@@ -79,7 +86,9 @@ export function MediaPanel() {
         : [img]
     e.dataTransfer.setData(
       'images-data',
-      JSON.stringify(toAdd.map((i) => ({ mediaId: i.mediaId, url: i.url }))),
+      JSON.stringify(
+        toAdd.map((i) => ({ mediaId: i.mediaId, url: i.url, width: i.width, height: i.height })),
+      ),
     )
     e.dataTransfer.effectAllowed = 'copy'
   }
@@ -174,7 +183,16 @@ export function MediaPanel() {
                 ) : (
                   <button
                     className="text-[10px] bg-indigo-600 hover:bg-indigo-500 text-white rounded px-2 py-0.5 transition-colors"
-                    onClick={() => addImageClips(images.map((img) => ({ mediaId: img.mediaId, mediaUrl: img.url })))}
+                    onClick={() =>
+                      addImageClips(
+                        images.map((img) => ({
+                          mediaId: img.mediaId,
+                          mediaUrl: img.url,
+                          width: img.width,
+                          height: img.height,
+                        })),
+                      )
+                    }
                   >
                     + Agregar todas
                   </button>
@@ -211,7 +229,7 @@ export function MediaPanel() {
                     {/* Click whole card → add to timeline */}
                     <div
                       className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center"
-                      onClick={() => addImageClip(img.mediaId, img.url)}
+                      onClick={() => addImageClip(img.mediaId, img.url, { width: img.width, height: img.height })}
                     >
                       <span className="text-white text-xs font-medium">+ Agregar</span>
                     </div>

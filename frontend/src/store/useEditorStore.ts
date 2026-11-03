@@ -16,11 +16,19 @@ import type {
   VideoResolution,
 } from '../types/video'
 import { DEFAULT_KEN_BURNS, DEFAULT_TRANSITION } from '../types/video'
+import { pickAutoFitMode } from '../constants/imageFit'
 import { computeTotalFrames } from '../remotion/utils/timing'
 
 // uuid via crypto API (no dep needed in browser)
 function uid(): string {
   return uuidv4()
+}
+
+// Medidas de la imagen original, si el backend las devolvió al subirla.
+// Sirven para decidir el ajuste inicial del clip (ver pickAutoFitMode).
+interface ImageSize {
+  width?: number
+  height?: number
 }
 
 interface EditorStore {
@@ -33,8 +41,8 @@ interface EditorStore {
   resetProject: () => void
 
   // Clip mutations
-  addImageClip: (mediaId: string, mediaUrl: string) => void
-  addImageClips: (items: Array<{ mediaId: string; mediaUrl: string }>) => void
+  addImageClip: (mediaId: string, mediaUrl: string, size?: ImageSize) => void
+  addImageClips: (items: Array<{ mediaId: string; mediaUrl: string } & ImageSize>) => void
   addVideoClip: (mediaId: string, mediaUrl: string, durationSeconds: number) => void
   addTitleClip: () => void
   moveTitleClip: (clipId: string, position: 'start' | 'end') => void
@@ -104,7 +112,7 @@ export const useEditorStore = create<EditorStore>()(
         state.savedProjectId = null
       }),
 
-    addImageClip: (mediaId, mediaUrl) =>
+    addImageClip: (mediaId, mediaUrl, size) =>
       set((state) => {
         const clip: ImageClipConfig = {
           id: uid(),
@@ -122,7 +130,7 @@ export const useEditorStore = create<EditorStore>()(
           cropZoom: 1,
           cropX: 0,
           cropY: 0,
-          fitMode: 'cover',
+          fitMode: pickAutoFitMode(state.config.resolution, size?.width, size?.height),
         }
         state.config.clips.push(clip)
         state.config.totalFrames = computeTotalFrames(state.config.clips)
@@ -151,7 +159,7 @@ export const useEditorStore = create<EditorStore>()(
 
     addImageClips: (items) =>
       set((state) => {
-        for (const { mediaId, mediaUrl } of items) {
+        for (const { mediaId, mediaUrl, width, height } of items) {
           state.config.clips.push({
             id: uid(),
             type: 'image',
@@ -168,7 +176,7 @@ export const useEditorStore = create<EditorStore>()(
             cropZoom: 1,
             cropX: 0,
             cropY: 0,
-            fitMode: 'cover',
+            fitMode: pickAutoFitMode(state.config.resolution, width, height),
           })
         }
         state.config.totalFrames = computeTotalFrames(state.config.clips)
