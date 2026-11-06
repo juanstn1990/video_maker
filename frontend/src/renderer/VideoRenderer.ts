@@ -262,17 +262,23 @@ export class VideoRenderer {
     if (clip.saturation !== 0) filterParts.push(`saturate(${1 + clip.saturation})`)
     if (filterParts.length) ctx.filter = filterParts.join(' ')
 
-    // El fondo desenfocado va ANTES de la transformación: en ImageSlide está
-    // fuera del transform, así que el Ken Burns y el zoom mueven sólo la imagen
-    // de adelante. Si se dibujara adentro, un zoom menor al 100% lo achicaría
-    // y dejaría bordes negros sólo en el video exportado.
-    if (fitMode === 'blur') this.drawBlurBackdrop(img, w, h)
+    // Espejo de ImageSlide: en los modos que muestran la foto entera, el Ken
+    // Burns y el zoom se los lleva el fondo y la imagen de adelante queda
+    // quieta, porque una escala mayor a 1 la sacaría del encuadre.
+    const showsWholeImage = fitMode === 'blur' || fitMode === 'contain'
+    const visualTx = effectiveTx * effectiveScale
+    const visualTy = effectiveTy * effectiveScale
+
+    // El fondo va fuera de la transformación del clip: lleva la suya propia.
+    if (fitMode === 'blur') this.drawBlurBackdrop(img, w, h, effectiveScale, visualTx, visualTy)
 
     // Replicate CSS: transform-origin center; rotate → scale → translate
     ctx.translate(w / 2, h / 2)
     if (rotation) ctx.rotate(rotation * Math.PI / 180)
-    ctx.scale(effectiveScale, effectiveScale)
-    ctx.translate((effectiveTx / 100) * w, (effectiveTy / 100) * h)
+    if (!showsWholeImage) {
+      ctx.scale(effectiveScale, effectiveScale)
+      ctx.translate((effectiveTx / 100) * w, (effectiveTy / 100) * h)
+    }
 
     this.drawImageFit(img, -w / 2, -h / 2, w, h, fitMode === 'blur' ? 'contain' : fitMode)
 
@@ -446,19 +452,26 @@ export class VideoRenderer {
   private drawBlurBackdrop(
     source: HTMLImageElement | HTMLVideoElement,
     w: number, h: number,
+    clipScale: number, visualTx: number, visualTy: number,
   ): void {
     const { ctx } = this
     const srcW = source instanceof HTMLImageElement ? source.naturalWidth : source.videoWidth
     const srcH = source instanceof HTMLImageElement ? source.naturalHeight : source.videoHeight
     if (!srcW || !srcH) return
 
+    // Nunca por debajo del margen propio: con un zoom menor a 1 el fondo
+    // dejaría de tapar el encuadre y aparecerían bordes negros.
+    const scale = BLUR_BACKDROP.scale * Math.max(1, clipScale)
     const baseFilter = ctx.filter && ctx.filter !== 'none' ? `${ctx.filter} ` : ''
-    const bw = w * BLUR_BACKDROP.scale
-    const bh = h * BLUR_BACKDROP.scale
+
     ctx.save()
     ctx.filter =
       `${baseFilter}blur(${blurBackdropRadius(w)}px) brightness(${BLUR_BACKDROP.brightness})`
-    this.drawCover(source, -(bw - w) / 2, -(bh - h) / 2, bw, bh, srcW, srcH)
+    ctx.translate(w / 2, h / 2)
+    ctx.scale(scale, scale)
+    // Después del scale, un translate de d px mueve scale*d en pantalla.
+    ctx.translate((visualTx / 100) * w / scale, (visualTy / 100) * h / scale)
+    this.drawCover(source, -w / 2, -h / 2, w, h, srcW, srcH)
     ctx.restore()
   }
 

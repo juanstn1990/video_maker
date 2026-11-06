@@ -39,6 +39,23 @@ export const ImageSlide: React.FC<Props> = ({ clip }) => {
   const fitMode = clip.fitMode ?? 'cover'
   const useBlurBackdrop = fitMode === 'blur'
 
+  // Los modos que muestran la foto entera no pueden aplicarle el Ken Burns ni
+  // el zoom: cualquier escala mayor a 1 la agranda hasta pasarse del encuadre
+  // y deja de estar completa, que es justo lo que el modo promete. Así que el
+  // movimiento se lo lleva el fondo desenfocado y la foto queda quieta. En
+  // 'contain' no hay fondo, así que el clip simplemente no se mueve.
+  const showsWholeImage = fitMode === 'blur' || fitMode === 'contain'
+
+  // Desplazamiento que se ve en pantalla, en % del encuadre. Las variables
+  // effective* vienen divididas por su propia escala (así el pan queda en
+  // unidades de pantalla), y el fondo usa otra escala, así que hay que
+  // reconvertirlo antes de aplicárselo.
+  const visualTx = effectiveTx * effectiveScale
+  const visualTy = effectiveTy * effectiveScale
+  // El fondo nunca se achica por debajo de su margen: con un zoom menor a 1
+  // dejaría de tapar el encuadre y aparecerían bordes negros.
+  const backdropScale = BLUR_BACKDROP.scale * Math.max(1, effectiveScale)
+
   return (
     <AbsoluteFill style={{ overflow: 'hidden', backgroundColor: '#000' }}>
       {useBlurBackdrop && (
@@ -50,7 +67,7 @@ export const ImageSlide: React.FC<Props> = ({ clip }) => {
             width: '100%',
             height: '100%',
             objectFit: 'cover',
-            transform: `scale(${BLUR_BACKDROP.scale})`,
+            transform: `scale(${backdropScale}) translate(${visualTx / backdropScale}%, ${visualTy / backdropScale}%)`,
             filter: `blur(${blurBackdropRadius(canvasWidth)}px) brightness(${BLUR_BACKDROP.brightness})`,
           }}
         />
@@ -61,7 +78,9 @@ export const ImageSlide: React.FC<Props> = ({ clip }) => {
           width: '100%',
           height: '100%',
           objectFit: useBlurBackdrop ? 'contain' : fitMode,
-          transform: `rotate(${rotation}deg) scale(${effectiveScale}) translate(${effectiveTx}%, ${effectiveTy}%)`,
+          transform: showsWholeImage
+            ? `rotate(${rotation}deg)`
+            : `rotate(${rotation}deg) scale(${effectiveScale}) translate(${effectiveTx}%, ${effectiveTy}%)`,
           transformOrigin: 'center center',
           filter: filters,
           willChange: 'transform',
