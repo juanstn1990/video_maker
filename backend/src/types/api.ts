@@ -7,4 +7,6 @@ export interface UploadResponse {
   height?: number
   thumbnailUrl?: string
   durationSeconds?: number
+  /** Si la imagen era una captura de pantalla (Facebook, WhatsApp...), se recortó a la foto. */
+  screenshot?: { cropped: boolean; originalUrl: string }
 }
