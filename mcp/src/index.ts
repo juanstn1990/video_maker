@@ -37,14 +37,30 @@ async function resolverMedio(origen: string): Promise<Medio> {
 
 // La transcripción cuesta (OpenAI): si letra_cancion ya transcribió esa
 // canción, crear_video reutiliza el resultado.
-const cacheTranscripciones = new Map<string, Awaited<ReturnType<typeof transcribir>>>()
+const cacheTranscripciones = new Map<string, Awaited<ReturnType<typeof transcribir>> & { descartados: string[] }>()
+/**
+ * Frases que Whisper inventa en silencios o finales instrumentales (las aprendió
+ * de subtítulos de YouTube). Nunca son parte de una canción de cliente.
+ */
+const ALUCINACIONES = [
+  /gracias por ver/i, /suscr[ií]b/i, /dale (a )?like/i, /deja tu comentario/i,
+  /subt[ií]tulos? (realizados|hechos|por)/i, /amara\.org/i, /no olvides (darle|suscribirte|activar)/i,
+  /activa la campanita/i, /thanks? for watching/i,
+]
+
 async function transcribirConCache(mediaId: string, letra?: string) {
   const clave = `${mediaId}|${letra ?? ''}`
   const ya = cacheTranscripciones.get(clave)
   if (ya) return ya
   const r = await transcribir({ mediaId, letra })
-  cacheTranscripciones.set(clave, r)
-  return r
+  const descartados = r.subtitles.filter((s) => ALUCINACIONES.some((x) => x.test(s.text)))
+  const limpio = {
+    ...r,
+    subtitles: r.subtitles.filter((s) => !descartados.includes(s)),
+    descartados: descartados.map((s) => s.text),
+  }
+  cacheTranscripciones.set(clave, limpio)
+  return limpio
 }
 
 const texto = (t: string) => ({ content: [{ type: 'text' as const, text: t }] })
@@ -137,7 +153,8 @@ const opcionesVideo = {
   nombre: z.string().optional().describe('Nombre del proyecto.'),
   resolucion: z.enum(['1080x1920', '1920x1080', '1080x1080', '720x1280', '1280x720'])
     .optional().describe('Por defecto 1080x1920 (9:16 vertical, para celular).'),
-  fps: z.union([z.literal(15), z.literal(24), z.literal(30), z.literal(60)]).optional(),
+  fps: z.union([z.literal(14), z.literal(15), z.literal(24), z.literal(30), z.literal(60)]).optional()
+    .describe('Por defecto 14 (estándar del negocio: renderiza rápido y en fotos no se nota).'),
   segundosPorImagen: z.number().positive().optional().describe(
     'Por defecto se reparte la duración de la canción entre las fotos.',
   ),
@@ -179,6 +196,9 @@ async function prepararConfig(args: Record<string, unknown>): Promise<{
       `Subtítulos: ${r.subtitles.length} segmentos` +
       (r.corrected ? ' (corregidos contra la letra)' : ' (transcripción directa de Whisper)'),
     )
+    if (r.descartados.length) {
+      notas.push(`Se quitaron ${r.descartados.length} frase(s) que Whisper inventó (no son de la canción): ${r.descartados.map((d) => `"${d.trim()}"`).join(', ')}`)
+    }
   } else if (queremosSubs && !audio) {
     notas.push('Pediste subtítulos pero no hay audio, así que no se generaron.')
   }
@@ -231,6 +251,7 @@ server.registerTool(
     return texto([
       `Letra (${lineas.length} fragmentos${r.corrected ? ', corregida contra la letra real' : ''}):`,
       ...lineas,
+      ...(r.descartados.length ? ['', `(Se quitaron frases que Whisper inventó y no son de la canción: ${r.descartados.map((d) => `"${d.trim()}"`).join(', ')})`] : []),
       '',
       'Con esto elegí titulo (nombre / ocasión) y subtituloTitulo (frase corta) para crear_video.',
       'Ojo: frases como "adquiere la versión completa" son la marca de agua de una muestra, no la letra.',
