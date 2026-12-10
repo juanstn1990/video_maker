@@ -143,28 +143,71 @@ export interface OpcionesVideo {
  */
 export const MIN_FOTOS_SIN_REPETIR = 10
 
-/** Las fotos tal como van a salir en el video. */
-export function fotosDelVideo(o: Pick<OpcionesVideo, 'imagenes' | 'audio' | 'repetirFotos'>): Medio[] {
-  const repetir = (o.repetirFotos ?? true) && !!o.audio &&
-    o.imagenes.length >= 2 && o.imagenes.length < MIN_FOTOS_SIN_REPETIR
-  return repetir ? [...o.imagenes, ...o.imagenes] : o.imagenes
-}
+/**
+ * Cuánto se quiere que dure cada foto en pantalla cuando hay canción. Las
+ * fotos se van repitiendo en orden (1, 2, 3… 1, 2, 3…) hasta llenar la
+ * canción con pasadas de más o menos este largo. Estándar del negocio: 5 s,
+ * así, descontando ~1 s de transición, cada foto se ve sola unos 4 s.
+ * `segundosPorImagen` lo reemplaza para un video.
+ */
+export const SEGUNDOS_POR_FOTO = 5
+
+/** Máximo de pasadas en total, por si la canción es muy larga. */
+const MAX_PASADAS = 300
 
 export function armarConfig(opciones: OpcionesVideo): VideoConfig {
-  const o = { ...opciones, imagenes: fotosDelVideo(opciones) }
-  const resolucion = o.resolucion ?? VERTICAL
+  const resolucion = opciones.resolucion ?? VERTICAL
   // 14 fps por defecto: el render tarda menos de la mitad que a 30 y para un
   // slideshow de fotos (movimientos lentos) no se nota. Decisión del negocio.
-  const fps = o.fps ?? FPS_POR_DEFECTO
+  const fps = opciones.fps ?? FPS_POR_DEFECTO
   // Transición de cada foto (la de la foto i es con la que ENTRA). 'variadas'
   // va rotando las de RUEDA_TRANSICIONES. Cada una dura lo suyo en segundos,
   // así se ve igual con cualquier fps.
   const transicionDe = (i: number): TransitionType => {
-    const t = o.transicion ?? 'variadas'
+    const t = opciones.transicion ?? 'variadas'
     return t === 'variadas' ? RUEDA_TRANSICIONES[i % RUEDA_TRANSICIONES.length] : t
   }
   const framesDe = (t: TransitionType) =>
     t === 'none' ? 0 : Math.round(fps * (DURACION_TRANSICION[t] ?? 0.5))
+
+  // ── Cuántas pasadas de fotos y cuánto dura cada una ──
+  // Con la canción, k pasadas duran (canción − placa + solapes) / k cada una:
+  // las transiciones se solapan, así que hay que sumarlas para que la última
+  // foto termine junto con la canción. Se elige el k (≥ cantidad de fotos) que
+  // deja cada pasada más cerca de SEGUNDOS_POR_FOTO.
+  const n = opciones.imagenes.length
+  const dur = opciones.audio?.durationSeconds ?? 0
+  const segTitulo = opciones.titulo ? 4 : 0
+  const repetir = (opciones.repetirFotos ?? true) && n >= 2
+  const solapeDe = (i: number) => (i === 0 && !opciones.titulo ? 0 : framesDe(transicionDe(i)) / fps)
+  const segundosCon = (k: number) => {
+    let solapes = 0
+    for (let i = 0; i < k; i++) solapes += solapeDe(i)
+    return (dur - segTitulo + solapes) / k
+  }
+  let pasadas = n
+  let segundosFoto: number
+  if (dur > 0 && n > 0) {
+    if (repetir) {
+      const objetivo = opciones.segundosPorImagen ?? SEGUNDOS_POR_FOTO
+      let k = n
+      while (k < MAX_PASADAS && segundosCon(k) > objetivo) k++
+      // segundosCon baja a medida que k sube: k es el primero que no pasa del
+      // objetivo; k − 1 puede quedar más cerca.
+      if (k > n && Math.abs(segundosCon(k - 1) - objetivo) < Math.abs(segundosCon(k) - objetivo)) k--
+      pasadas = k
+      segundosFoto = segundosCon(k)
+    } else {
+      segundosFoto = opciones.segundosPorImagen ?? segundosCon(n)
+    }
+  } else {
+    // Sin la duración de la canción (por ejemplo, sin ffprobe en local): la
+    // regla vieja, dos vueltas si son pocas, y lo que pidan por foto.
+    if (repetir && opciones.audio && n < MIN_FOTOS_SIN_REPETIR) pasadas = n * 2
+    segundosFoto = opciones.segundosPorImagen ?? 4
+  }
+  segundosFoto = Math.max(2, segundosFoto)
+  const o = { ...opciones, imagenes: Array.from({ length: pasadas }, (_, i) => opciones.imagenes[i % n]) }
 
   const clips: ClipConfig[] = []
 
@@ -187,23 +230,6 @@ export function armarConfig(opciones: OpcionesVideo): VideoConfig {
     clips.push(titulo)
   }
 
-  // Si hay canción, las fotos se reparten su duración; si no, lo que pidan.
-  const segundosFoto = (() => {
-    if (o.segundosPorImagen) return o.segundosPorImagen
-    const dur = o.audio?.durationSeconds
-    if (dur && dur > 0 && o.imagenes.length > 0) {
-      // Las transiciones se comen (n-1) solapes; se compensa para que la
-      // última foto termine junto con la canción y no antes.
-      // Con título, la placa ocupa el principio de la canción y suma un solape más.
-      const segTitulo = o.titulo ? 4 : 0
-      // La primera foto solo se solapa si hay placa antes.
-      const solapes = o.imagenes.reduce(
-        (total, _, i) => (i === 0 && !o.titulo ? total : total + framesDe(transicionDe(i)) / fps), 0)
-      return Math.max(2, (dur - segTitulo + solapes) / o.imagenes.length)
-    }
-    return 4
-  })()
-
   o.imagenes.forEach((medio, i) => {
     const clip: ImageClipConfig = {
       id: randomUUID(),
@@ -225,6 +251,16 @@ export function armarConfig(opciones: OpcionesVideo): VideoConfig {
     }
     clips.push(clip)
   })
+
+  // Al redondear cada foto a frames se acumula una diferencia de hasta un par
+  // de segundos con muchas pasadas: la última foto la absorbe, para que el
+  // video termine justo con la canción.
+  const ultima = clips[clips.length - 1]
+  if (dur > 0 && ultima?.type === 'image') {
+    const total = clips.reduce((t, c, i) => t + c.durationFrames - (i ? c.transitionIn?.durationFrames ?? 0 : 0), 0)
+    const falta = Math.round(dur * fps) - total
+    ultima.durationFrames = Math.max(Math.round(fps * 2), ultima.durationFrames + falta)
+  }
 
   const audioTrack: AudioTrackConfig | null = o.audio
     ? {

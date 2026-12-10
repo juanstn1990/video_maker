@@ -13,6 +13,11 @@ import type {
 import { computeClipTimings, computeAudioOffsetSeconds } from '../remotion/utils/timing'
 import { BLUR_BACKDROP, blurBackdropRadius } from '../constants/imageFit'
 import type { ClipTiming } from '../types/timeline'
+import {
+  animaLaSalida, efectoEntrada, efectoSalida, CORAZON_PATH, LUZ_ANGULO, LUZ_PARADAS, type Efecto,
+} from '../remotion/utils/transitions'
+import { movimientoFotoEntera } from '../remotion/utils/kenBurns'
+import { cargarFuentes } from '../remotion/utils/useVideoFonts'
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -37,6 +42,16 @@ function hexToRgba(hex: string, opacity: number): string {
   const b = parseInt(h.substring(4, 6), 16)
   return `rgba(${r},${g},${b},${opacity / 100})`
 }
+
+/** Familia de fuente para ctx.font: entre comillas, porque los nombres con espacios fallan sin ellas. */
+function familia(f: string): string {
+  return /^(sans-serif|serif|monospace|cursive|fantasy|system-ui)$/.test(f) ? f : `"${f.replace(/"/g, '')}"`
+}
+
+const CORAZON = typeof Path2D !== 'undefined' ? new Path2D(CORAZON_PATH) : null
+
+type Lienzo = HTMLCanvasElement | OffscreenCanvas
+type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
 
 function roundRect(
   ctx: CanvasRenderingContext2D,
@@ -67,10 +82,17 @@ export class VideoRenderer {
   private audioOffsetSeconds: number
   private images = new Map<string, HTMLImageElement>()
   private videos = new Map<string, HTMLVideoElement>()
+  /** Fondo difuso ya desenfocado, por foto: desenfocar cada cuadro es lo más caro. */
+  private fondos = new Map<string, Lienzo>()
+  /** Lienzos de trabajo para las transiciones (el clip, y una capa más si se anidan). */
+  private lienzos: Lienzo[] = []
 
   constructor(canvas: HTMLCanvasElement, config: VideoConfig) {
     this.canvas = canvas
-    const ctx = canvas.getContext('2d')
+    // willReadFrequently: canvas por CPU, dentro del proceso de la página. Sin
+    // esto Chrome lo manda al proceso de GPU, que es uno solo y frena cuando
+    // se renderizan varios tramos en paralelo.
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
     if (!ctx) throw new Error('Failed to get 2D context')
     this.ctx = ctx
     this.config = config
@@ -100,19 +122,8 @@ export class VideoRenderer {
       }),
     )
 
-    // Trigger font loading by measuring with each font
-    const fonts = new Set<string>()
-    for (const clip of this.config.clips) {
-      if (clip.type === 'title') fonts.add(clip.fontFamily)
-      for (const ov of clip.textOverlays) fonts.add(ov.fontFamily)
-    }
-    if (this.config.subtitleConfig?.enabled) {
-      fonts.add(this.config.subtitleConfig.fontFamily)
-    }
-    for (const f of fonts) {
-      this.ctx.font = `16px ${f}`
-      this.ctx.measureText('test')
-    }
+    // Las fuentes de Google del video: hay que bajarlas antes del primer cuadro.
+    await cargarFuentes(this.config)
     await document.fonts.ready
   }
 
@@ -153,13 +164,35 @@ export class VideoRenderer {
       const localFrame = absoluteFrame - startFrame
       if (localFrame < 0 || localFrame >= durationFrames) continue
 
-      ctx.save()
-      this.applyTransition(clip, localFrame, i, w, h)
-      await this.drawClip(clip, localFrame, w, h)
-      for (const overlay of clip.textOverlays) {
-        this.drawTextOverlay(overlay, localFrame, w, h)
+      // Igual que ClipContainer de Remotion: la entrada de este clip y, si el
+      // siguiente entra con una que anima los dos, la salida. La salida va por
+      // dentro y la entrada por fuera.
+      const efectos: Efecto[] = []
+      const t = clip.transitionIn
+      if (t.type !== 'none' && i > 0 && t.durationFrames > 0 && localFrame < t.durationFrames) {
+        efectos.push(efectoEntrada(t.type, Math.min(1, localFrame / t.durationFrames)))
       }
-      ctx.restore()
+      const next = this.config.clips[i + 1]?.transitionIn
+      if (next && next.type !== 'none' && next.durationFrames > 0 && animaLaSalida(next.type)) {
+        const desde = durationFrames - next.durationFrames
+        if (localFrame >= desde) efectos.push(efectoSalida(next.type, Math.min(1, (localFrame - desde) / next.durationFrames)))
+      }
+
+      if (!efectos.length) {
+        await this.drawClipCompleto(clip, localFrame, w, h)
+        continue
+      }
+      // Con transición, el clip se dibuja aparte y después se compone con el efecto.
+      let fuente = this.lienzo(0, w, h)
+      await this.dibujarEn(fuente, () => this.drawClipCompleto(clip, localFrame, w, h))
+      for (let k = efectos.length - 1; k >= 1; k--) {
+        const destino = this.lienzo(efectos.length - k, w, h)
+        const dctx = destino.getContext('2d') as Ctx2D
+        dctx.clearRect(0, 0, w, h)
+        this.aplicarEfecto(dctx, fuente, efectos[k], w, h)
+        fuente = destino
+      }
+      this.aplicarEfecto(ctx, fuente, efectos[0], w, h)
     }
 
     if (this.config.subtitleConfig?.enabled) {
@@ -169,56 +202,143 @@ export class VideoRenderer {
 
   // ─── Transition ─────────────────────────────────────────────────────────
 
-  private applyTransition(
-    clip: ClipConfig, localFrame: number, index: number, w: number, h: number,
-  ): void {
-    const { ctx } = this
-    if (index === 0) return
-    const { type, durationFrames } = clip.transitionIn
-    if (type === 'none' || durationFrames === 0 || localFrame >= durationFrames) return
-
-    const p = localFrame / durationFrames
-
-    switch (type) {
-      case 'crossfade':
-      case 'fade':
-        ctx.globalAlpha = p
-        break
-      case 'slideLeft':
-        ctx.translate((1 - p) * w, 0)
-        break
-      case 'slideRight':
-        ctx.translate(-(1 - p) * w, 0)
-        break
-      case 'slideUp':
-        ctx.translate(0, (1 - p) * h)
-        break
-      case 'slideDown':
-        ctx.translate(0, -(1 - p) * h)
-        break
-      case 'zoomIn':
-        ctx.globalAlpha = p
-        ctx.translate(w / 2, h / 2)
-        ctx.scale(1.3 - 0.3 * p, 1.3 - 0.3 * p)
-        ctx.translate(-w / 2, -h / 2)
-        break
-      case 'zoomOut':
-        ctx.globalAlpha = p
-        ctx.translate(w / 2, h / 2)
-        ctx.scale(0.7 + 0.3 * p, 0.7 + 0.3 * p)
-        ctx.translate(-w / 2, -h / 2)
-        break
-      case 'wipeLeft':
-        ctx.beginPath()
-        ctx.rect(0, 0, p * w, h)
-        ctx.clip()
-        break
-      case 'wipeRight':
-        ctx.beginPath()
-        ctx.rect((1 - p) * w, 0, p * w, h)
-        ctx.clip()
-        break
+  private lienzo(n: number, w: number, h: number): Lienzo {
+    let c = this.lienzos[n]
+    if (!c || c.width !== w || c.height !== h) {
+      c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h })
+      c.getContext('2d', { willReadFrequently: true })
+      this.lienzos[n] = c
     }
+    return c
+  }
+
+  /** Dibuja con los métodos de siempre, pero sobre otro lienzo (transparente). */
+  private async dibujarEn(lienzo: Lienzo, dibujar: () => Promise<void>): Promise<void> {
+    const original = this.ctx
+    const lctx = lienzo.getContext('2d') as CanvasRenderingContext2D
+    lctx.clearRect(0, 0, lienzo.width, lienzo.height)
+    this.ctx = lctx
+    try { await dibujar() } finally { this.ctx = original }
+  }
+
+  /**
+   * Pone `fuente` (el clip ya dibujado) sobre `dctx` con el efecto de la
+   * transición: el espejo en canvas del CSS que arma aCss() para Remotion.
+   */
+  private aplicarEfecto(dctx: Ctx2D, fuente: Lienzo, ef: Efecto, w: number, h: number): void {
+    // El corazón recorta con destination-in: necesita un lienzo propio para no
+    // borrar lo que ya está debajo.
+    if (ef.corazon !== undefined && CORAZON) {
+      const aparte = this.lienzo(9, w, h)
+      const actx = aparte.getContext('2d') as Ctx2D
+      actx.clearRect(0, 0, w, h)
+      this.aplicarEfecto(actx, fuente, { ...ef, corazon: undefined, capa: undefined }, w, h)
+      const ancho = (ef.corazon / 100) * w
+      const alto = ancho * 0.92
+      actx.save()
+      actx.globalCompositeOperation = 'destination-in'
+      actx.translate((w - ancho) * 0.5, (h - alto) * 0.45)
+      actx.scale(ancho / 100, ancho / 100)
+      actx.fill(CORAZON)
+      actx.restore()
+      dctx.drawImage(aparte, 0, 0)
+      if (ef.capa) this.dibujarCapa(dctx, ef.capa, w, h)
+      return
+    }
+
+    dctx.save()
+    if (ef.opacidad !== undefined) dctx.globalAlpha = Math.max(0, Math.min(1, ef.opacidad))
+    const filtros: string[] = []
+    if (ef.desenfoque) filtros.push(`blur(${ef.desenfoque}px)`)
+    if (ef.brillo !== undefined) filtros.push(`brightness(${ef.brillo})`)
+    if (filtros.length) dctx.filter = filtros.join(' ')
+    if (ef.recorte) {
+      dctx.beginPath()
+      if (ef.recorte.tipo === 'inset') {
+        dctx.rect(ef.recorte.izq * w, 0, w * (1 - ef.recorte.izq - ef.recorte.der), h)
+      } else {
+        // circle(r%) en CSS: % de la diagonal normalizada, √(w² + h²) / √2.
+        dctx.arc(w / 2, h / 2, ef.recorte.radio * Math.sqrt((w * w + h * h) / 2), 0, Math.PI * 2)
+      }
+      dctx.clip()
+    }
+    if (dctx.globalAlpha > 0) {
+      if (ef.cubo) {
+        this.dibujarCubo(dctx, fuente, ef.cubo, w, h)
+      } else {
+        dctx.translate((ef.x ?? 0) * w, (ef.y ?? 0) * h)
+        if (ef.escala !== undefined && ef.escala !== 1) {
+          dctx.translate(w / 2, h / 2)
+          dctx.scale(ef.escala, ef.escala)
+          dctx.translate(-w / 2, -h / 2)
+        }
+        dctx.drawImage(fuente, 0, 0)
+      }
+    }
+    dctx.restore()
+    if (ef.capa) this.dibujarCapa(dctx, ef.capa, w, h)
+  }
+
+  /** Destello o luz encima del clip (no hereda el efecto del clip). */
+  private dibujarCapa(dctx: Ctx2D, capa: NonNullable<Efecto['capa']>, w: number, h: number): void {
+    if (capa.opacidad <= 0) return
+    dctx.save()
+    dctx.globalAlpha = Math.min(1, capa.opacidad)
+    if (capa.tipo === 'color') {
+      dctx.fillStyle = capa.color
+    } else {
+      // linear-gradient(115deg …) en una caja de 300% × 100%, corrida a `posicion` %.
+      const cajaW = 3 * w
+      const cajaX = (w - cajaW) * (capa.posicion / 100)
+      const a = (LUZ_ANGULO * Math.PI) / 180
+      const dx = Math.sin(a)
+      const dy = -Math.cos(a)
+      const largo = Math.abs(cajaW * dx) + Math.abs(h * dy)
+      const cx = cajaX + cajaW / 2
+      const cy = h / 2
+      const g = dctx.createLinearGradient(cx - (dx * largo) / 2, cy - (dy * largo) / 2, cx + (dx * largo) / 2, cy + (dy * largo) / 2)
+      for (const [f, c] of LUZ_PARADAS) g.addColorStop(f, c)
+      dctx.fillStyle = g
+      dctx.globalCompositeOperation = 'screen'
+    }
+    dctx.fillRect(0, 0, w, h)
+    dctx.restore()
+  }
+
+  /**
+   * Cara de cubo: perspective(1600px) translateX(x) rotateY(grados), girando
+   * sobre un borde. El canvas no tiene 3D, así que se proyecta por franjas
+   * verticales, cada una con su propia escala de perspectiva.
+   */
+  private dibujarCubo(dctx: Ctx2D, fuente: Lienzo, cubo: NonNullable<Efecto['cubo']>, w: number, h: number): void {
+    const d = 1600
+    const ox = cubo.origen * w
+    const oy = h / 2
+    const th = (cubo.grados * Math.PI) / 180
+    const cos = Math.cos(th)
+    const sin = Math.sin(th)
+    const proyectar = (x: number) => {
+      const X = x - ox
+      const k = d / (d + X * sin) // z = -X·sen θ; la perspectiva escala d / (d − z)
+      return { sx: ox + (X * cos + cubo.x * w) * k, k }
+    }
+    if (cos <= 0.001) return
+    const paso = 4
+    for (let x = 0; x < w; x += paso) {
+      const ancho = Math.min(paso, w - x)
+      const a = proyectar(x)
+      const b = proyectar(x + ancho)
+      if (b.sx <= a.sx) continue // de espaldas (backface-visibility: hidden)
+      const k = (a.k + b.k) / 2
+      dctx.drawImage(fuente, x, 0, ancho, h, a.sx, oy - (h / 2) * k, b.sx - a.sx + 0.6, h * k)
+    }
+  }
+
+  private async drawClipCompleto(clip: ClipConfig, localFrame: number, w: number, h: number): Promise<void> {
+    this.ctx.save()
+    await this.drawClip(clip, localFrame, w, h)
+    for (const overlay of clip.textOverlays) this.drawTextOverlay(overlay, localFrame, w, h)
+    this.ctx.restore()
   }
 
   // ─── Clip drawing ────────────────────────────────────────────────────────
@@ -270,7 +390,7 @@ export class VideoRenderer {
     const visualTy = effectiveTy * effectiveScale
 
     // El fondo va fuera de la transformación del clip: lleva la suya propia.
-    if (fitMode === 'blur') this.drawBlurBackdrop(img, w, h, effectiveScale, visualTx, visualTy)
+    if (fitMode === 'blur') this.drawBlurBackdrop(clip.mediaUrl, img, w, h, effectiveScale, visualTx, visualTy, ctx.filter)
 
     // Replicate CSS: transform-origin center; rotate → scale → translate
     ctx.translate(w / 2, h / 2)
@@ -278,6 +398,11 @@ export class VideoRenderer {
     if (!showsWholeImage) {
       ctx.scale(effectiveScale, effectiveScale)
       ctx.translate((effectiveTx / 100) * w, (effectiveTy / 100) * h)
+    } else if (fitMode === 'blur') {
+      // La foto de adelante tiene su propio zoom suave, que nunca la corta (como ImageSlide).
+      const m = movimientoFotoEntera(clip.kenBurns, localFrame, clip.durationFrames)
+      ctx.scale(m.scale, m.scale)
+      ctx.translate((m.translateX / 100) * w, (m.translateY / 100) * h)
     }
 
     this.drawImageFit(img, -w / 2, -h / 2, w, h, fitMode === 'blur' ? 'contain' : fitMode)
@@ -391,29 +516,42 @@ export class VideoRenderer {
     ctx.translate(w / 2 + translateX, h / 2 + translateY)
     ctx.scale(scale, scale)
 
-    ctx.font = `bold ${clip.fontSize}px ${clip.fontFamily}`
+    // Igual que TitleSlide: caja centrada de 90% de ancho con 40 px de margen
+    // a cada lado; título (line-height 1.2) y, debajo, el subtítulo a la mitad
+    // del tamaño. El bloque entero va centrado.
+    const anchoTexto = w * 0.9 - 80
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
+    ctx.font = `bold ${clip.fontSize}px ${familia(clip.fontFamily)}`
+    const lines = this.wrapText(visibleText, anchoTexto)
+    const lineHeight = clip.fontSize * 1.2
+    const altoTitulo = lines.length * lineHeight
+
+    const subSize = clip.fontSize * 0.5
+    const gap = Math.round(clip.fontSize * 0.35)
+    let subLineas: string[] = []
+    if (clip.subtext) {
+      ctx.font = `${subSize}px ${familia(clip.fontFamily)}`
+      subLineas = this.wrapText(clip.subtext, anchoTexto)
+    }
+    const subLineHeight = subSize * 1.2
+    const altoSub = subLineas.length ? gap + subLineas.length * subLineHeight : 0
+    const arriba = -(altoTitulo + altoSub) / 2
+
     ctx.shadowColor = 'rgba(0,0,0,0.8)'
     ctx.shadowBlur = 20
+    ctx.shadowOffsetY = 2
     ctx.fillStyle = clip.color
+    ctx.font = `bold ${clip.fontSize}px ${familia(clip.fontFamily)}`
+    lines.forEach((line, i) => ctx.fillText(line, 0, arriba + (i + 0.5) * lineHeight))
 
-    const lines = this.wrapText(visibleText, w * 0.85)
-    const lineHeight = clip.fontSize * 1.2
-    const totalTextHeight = lines.length * lineHeight
-    lines.forEach((line, i) => {
-      const lineY = (i - (lines.length - 1) / 2) * lineHeight
-      ctx.fillText(line, 0, lineY)
-    })
-
-    if (clip.subtext) {
-      const subSize = clip.fontSize * 0.5
-      const gap = clip.fontSize * 0.35
-      ctx.font = `${subSize}px ${clip.fontFamily}`
+    if (subLineas.length) {
+      ctx.font = `${subSize}px ${familia(clip.fontFamily)}`
       ctx.globalAlpha = Math.max(0, opacity * 0.85)
-      // textBaseline is 'middle', so offset by half the subtext's own size too
-      ctx.fillText(clip.subtext, 0, totalTextHeight / 2 + gap + subSize / 2)
+      subLineas.forEach((line, i) =>
+        ctx.fillText(line, 0, arriba + altoTitulo + gap + (i + 0.5) * subLineHeight))
     }
+    ctx.shadowOffsetY = 0
 
     ctx.shadowBlur = 0
     ctx.restore()
@@ -450,28 +588,45 @@ export class VideoRenderer {
    * que el fondo reciba los mismos ajustes que la imagen de adelante.
    */
   private drawBlurBackdrop(
-    source: HTMLImageElement | HTMLVideoElement,
+    url: string,
+    source: HTMLImageElement,
     w: number, h: number,
     clipScale: number, visualTx: number, visualTy: number,
+    filtroClip: string,
   ): void {
     const { ctx } = this
-    const srcW = source instanceof HTMLImageElement ? source.naturalWidth : source.videoWidth
-    const srcH = source instanceof HTMLImageElement ? source.naturalHeight : source.videoHeight
+    const srcW = source.naturalWidth
+    const srcH = source.naturalHeight
     if (!srcW || !srcH) return
+
+    // El desenfoque se hace una sola vez por foto y se guarda. En CSS el blur
+    // va antes del transform, así que escalar la imagen ya desenfocada es lo
+    // mismo que hace Remotion.
+    const baseFilter = filtroClip && filtroClip !== 'none' ? `${filtroClip} ` : ''
+    const clave = `${url}|${w}x${h}|${baseFilter}`
+    let fondo = this.fondos.get(clave)
+    if (!fondo) {
+      fondo = this.lienzo(100 + this.fondos.size, w, h)
+      const fctx = fondo.getContext('2d') as Ctx2D
+      fctx.filter = `${baseFilter}blur(${blurBackdropRadius(w)}px) brightness(${BLUR_BACKDROP.brightness})`
+      const original = this.ctx
+      this.ctx = fctx as CanvasRenderingContext2D
+      this.drawCover(source, 0, 0, w, h, srcW, srcH)
+      this.ctx = original
+      fctx.filter = 'none'
+      this.fondos.set(clave, fondo)
+    }
 
     // Nunca por debajo del margen propio: con un zoom menor a 1 el fondo
     // dejaría de tapar el encuadre y aparecerían bordes negros.
     const scale = BLUR_BACKDROP.scale * Math.max(1, clipScale)
-    const baseFilter = ctx.filter && ctx.filter !== 'none' ? `${ctx.filter} ` : ''
-
     ctx.save()
-    ctx.filter =
-      `${baseFilter}blur(${blurBackdropRadius(w)}px) brightness(${BLUR_BACKDROP.brightness})`
+    ctx.filter = 'none'
     ctx.translate(w / 2, h / 2)
     ctx.scale(scale, scale)
     // Después del scale, un translate de d px mueve scale*d en pantalla.
     ctx.translate((visualTx / 100) * w / scale, (visualTy / 100) * h / scale)
-    this.drawCover(source, -w / 2, -h / 2, w, h, srcW, srcH)
+    ctx.drawImage(fondo, -w / 2, -h / 2, w, h)
     ctx.restore()
   }
 
@@ -587,7 +742,7 @@ export class VideoRenderer {
       overlay.italic ? 'italic' : '',
       overlay.bold ? 'bold' : '',
       `${overlay.fontSize}px`,
-      overlay.fontFamily,
+      familia(overlay.fontFamily),
     ].filter(Boolean)
     ctx.font = fontParts.join(' ')
     ctx.textAlign = 'center'
@@ -663,19 +818,23 @@ export class VideoRenderer {
     const text = active.text
     const { fontSize, fontFamily } = config
 
-    ctx.font = `${fontSize}px ${fontFamily}`
+    ctx.font = `${fontSize}px ${familia(fontFamily)}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
 
-    const maxTextWidth = w * 0.9
+    // Igual que SubtitleLayer: 40 px de margen a cada lado, caja de 90% como
+    // máximo, con 16 px de relleno a los lados y 8 arriba y abajo.
+    const padH = config.backgroundBox ? 16 : 0
+    const padV = config.backgroundBox ? 8 : 0
+    const maxTextWidth = (w - 80) * 0.9 - padH * 2
     const lines = this.wrapText(text, maxTextWidth)
     const lineHeight = fontSize * 1.4
     const totalHeight = lines.length * lineHeight
 
     let baseY: number
-    if (config.position === 'top') baseY = 80 + totalHeight / 2
+    if (config.position === 'top') baseY = 80 + padV + totalHeight / 2
     else if (config.position === 'center') baseY = h / 2
-    else baseY = h - 80 - totalHeight / 2
+    else baseY = h - 80 - padV - totalHeight / 2
 
     ctx.save()
     ctx.globalAlpha = Math.max(0, entryOpacity)
@@ -684,7 +843,7 @@ export class VideoRenderer {
 
     if (config.backgroundBox) {
       const maxLineWidth = Math.max(...lines.map((l) => ctx.measureText(l).width))
-      const pad = 16, padV = 8
+      const pad = padH
       const bgColor = config.backgroundBoxColor ?? '#000000'
       const bgOpacity = config.backgroundBoxOpacity !== undefined ? config.backgroundBoxOpacity : 60
       ctx.fillStyle = hexToRgba(bgColor, bgOpacity)
@@ -697,14 +856,15 @@ export class VideoRenderer {
     } else {
       lines.forEach((line, i) => {
         const lineY = (i - (lines.length - 1) / 2) * lineHeight
+        ctx.fillStyle = config.color
+        ctx.fillText(line, 0, lineY)
+        // -webkit-text-stroke: centrado en el borde de la letra y pintado encima.
         if (config.strokeWidth > 0) {
           ctx.strokeStyle = config.strokeColor
-          ctx.lineWidth = config.strokeWidth * 2
+          ctx.lineWidth = config.strokeWidth
           ctx.lineJoin = 'round'
           ctx.strokeText(line, 0, lineY)
         }
-        ctx.fillStyle = config.color
-        ctx.fillText(line, 0, lineY)
       })
     }
 

@@ -120,7 +120,8 @@ El MCP va como **servicio aparte** del video maker, con su propia imagen (`mcp/D
    Con los nombres internos de EasyPanel (mismo proyecto) el Postgres no necesita el puerto 5432 abierto a internet. `MCP_HTTP_PORT` ya viene en `3333` en la imagen.
 4. **En el servicio del video maker** agregar `PUBLIC_BASE_URL=https://<dominio-público-del-video-maker>` (para el link que llega al webhook). `OPENAI_API_KEY` ya la tiene: la transcripción la hace el backend.
 5. **Dominio**: si n8n está en el mismo proyecto, no hace falta; n8n usa `http://<servicio-mcp>:3333/mcp`. Si está en otro servidor, publicarlo con HTTPS.
-6. Verificar: `GET /salud` → `{"ok":true}`. La imagen trae healthcheck con eso.
+6. **Claude (claude.ai):** *Configuración → Conectores → Agregar conector personalizado*, URL `https://<dominio-del-mcp>/mcp`, *Sign-in method* API key con el `MCP_HTTP_TOKEN`, enviado como `Authorization: Bearer`.
+7. Verificar: `GET /salud` → `{"ok":true}`. La imagen trae healthcheck con eso.
 
 Lo que el MCP baja de WhatsApp queda en `/tmp/video-maker-mcp` del contenedor y se sube al backend; no necesita volumen.
 

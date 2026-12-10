@@ -20,7 +20,7 @@ import {
   bajarVideo, estadoJob, estadoPedidos, linkDescarga, previsualizarFrame,
   renderizar, subirMedio, transcribir,
 } from './client.js'
-import { EFECTOS, MIN_FOTOS_SIN_REPETIR, armarConfig, fotosDelVideo } from './buildConfig.js'
+import { EFECTOS, armarConfig } from './buildConfig.js'
 import type { Medio, Subtitle, VideoConfig } from './types.js'
 import { bajarMedios, bajarPedido, listarPedidos, verMedios, type Pedido } from './whatsapp.js'
 
@@ -173,7 +173,7 @@ const opcionesVideo = {
   fps: z.union([z.literal(14), z.literal(15), z.literal(24), z.literal(30), z.literal(60)]).optional()
     .describe('Por defecto 14 (estándar del negocio: renderiza rápido y en fotos no se nota).'),
   segundosPorImagen: z.number().positive().optional().describe(
-    'Por defecto se reparte la duración de la canción entre las fotos.',
+    'Cuánto dura cada foto en pantalla. Por defecto unos 5 s: con canción, las fotos se repiten hasta llenarla.',
   ),
   transicion: z.enum([
     'none', 'crossfade', 'fade', 'slideLeft', 'slideRight', 'slideUp', 'slideDown',
@@ -189,8 +189,8 @@ const opcionesVideo = {
     'para que no quede repetitivo.',
   ),
   repetirFotos: z.boolean().optional().describe(
-    'Por defecto sí: con canción y menos de 10 fotos, las fotos se pasan dos veces para que el ' +
-    'video no se vea quieto. false para pasarlas una sola vez.',
+    'Por defecto sí: con canción, las fotos se repiten en orden hasta llenarla con pasadas de unos ' +
+    '5 s cada una (segundosPorImagen cambia ese objetivo). false para pasarlas una sola vez.',
   ),
   ajusteImagen: z.enum(['cover', 'contain', 'fill', 'blur']).optional().describe(
     'Por defecto automático: si la foto no tiene la forma del encuadre usa "blur" ' +
@@ -239,10 +239,15 @@ async function prepararConfig(args: Record<string, unknown>): Promise<{
     transicion: a.transicion, efecto: a.efecto, ajusteImagen: a.ajusteImagen,
     repetirFotos: a.repetirFotos,
   })
-  const vueltas = fotosDelVideo({ imagenes, audio, repetirFotos: a.repetirFotos }).length / imagenes.length
-  if (vueltas > 1) {
-    notas.push(`Son ${imagenes.length} fotos (menos de ${MIN_FOTOS_SIN_REPETIR}): se pasan dos veces para que el video no se vea quieto.`)
+  const fotosEnVideo = config.clips.filter((c) => c.type === 'image')
+  if (fotosEnVideo.length > imagenes.length) {
+    const seg = fotosEnVideo[0].durationFrames / config.fps
+    notas.push(
+      `Son ${imagenes.length} fotos: se repiten en orden (${fotosEnVideo.length} pasadas, ` +
+      `${(fotosEnVideo.length / imagenes.length).toFixed(1)} vueltas) para que cada una dure unos ${seg.toFixed(1)} s.`,
+    )
   }
+
 
   const capturas = imagenes.filter((m) => m.screenshot?.cropped).length
   if (capturas > 0) notas.push(`${capturas} foto(s) eran capturas de pantalla: se recortaron a la foto, sin la interfaz.`)
