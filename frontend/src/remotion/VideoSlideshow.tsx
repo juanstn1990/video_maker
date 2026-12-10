@@ -1,5 +1,6 @@
 import { AbsoluteFill, Audio, Sequence, interpolate, useCurrentFrame, useVideoConfig } from 'remotion'
-import type { VideoConfig, ClipConfig } from '../types/video'
+import type { VideoConfig, ClipConfig, TransitionConfig } from '../types/video'
+import { animaLaSalida, entrada, salida, type TransitionFrame } from './utils/transitions'
 import { GOOGLE_FONTS_URL } from '../constants/fonts'
 import { ImageSlide } from './ImageSlide'
 import { TitleSlide } from './TitleSlide'
@@ -22,61 +23,44 @@ interface Props {
   config: VideoConfig
 }
 
-// Applies the transition-in animation to the entire clip container.
-// This replaces the old Transition overlay approach, which was broken
-// (crossfade used backgroundColor:'transparent' = invisible).
-const ClipContainer: React.FC<{ clip: ClipConfig; index: number; children: React.ReactNode }> = ({
-  clip,
-  index,
-  children,
-}) => {
+// Aplica las transiciones al contenedor del clip: la de entrada (la suya) al
+// principio y, si el clip siguiente entra con una transición que también anima
+// al que sale (desenfoque, empuje, cubo...), la de salida en sus últimos cuadros.
+const ClipContainer: React.FC<{
+  clip: ClipConfig
+  index: number
+  durationFrames: number
+  next?: TransitionConfig
+  children: React.ReactNode
+}> = ({ clip, index, durationFrames, next, children }) => {
   const frame = useCurrentFrame()
   const t = clip.transitionIn
 
-  if (t.type === 'none' || index === 0 || t.durationFrames === 0) {
-    return <AbsoluteFill>{children}</AbsoluteFill>
+  const capas: TransitionFrame[] = []
+  if (t.type !== 'none' && index > 0 && t.durationFrames > 0 && frame < t.durationFrames) {
+    capas.push(entrada(t.type, interpolate(frame, [0, t.durationFrames], [0, 1], {
+      extrapolateLeft: 'clamp', extrapolateRight: 'clamp',
+    })))
+  }
+  if (next && next.type !== 'none' && next.durationFrames > 0 && animaLaSalida(next.type)) {
+    const desde = durationFrames - next.durationFrames
+    if (frame >= desde) {
+      capas.push(salida(next.type, interpolate(frame, [desde, durationFrames], [0, 1], {
+        extrapolateLeft: 'clamp', extrapolateRight: 'clamp',
+      })))
+    }
   }
 
-  const progress = interpolate(frame, [0, t.durationFrames], [0, 1], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  })
-
-  let style: React.CSSProperties = {}
-  switch (t.type) {
-    case 'crossfade':
-    case 'fade':
-      style = { opacity: progress }
-      break
-    case 'slideLeft':
-      style = { transform: `translateX(${(1 - progress) * 100}%)` }
-      break
-    case 'slideRight':
-      style = { transform: `translateX(${-(1 - progress) * 100}%)` }
-      break
-    case 'slideUp':
-      style = { transform: `translateY(${(1 - progress) * 100}%)` }
-      break
-    case 'slideDown':
-      style = { transform: `translateY(${-(1 - progress) * 100}%)` }
-      break
-    case 'zoomIn':
-      style = { opacity: progress, transform: `scale(${1.3 - 0.3 * progress})` }
-      break
-    case 'zoomOut':
-      style = { opacity: progress, transform: `scale(${0.7 + 0.3 * progress})` }
-      break
-    case 'wipeLeft':
-      style = { clipPath: `inset(0 ${(1 - progress) * 100}% 0 0)` }
-      break
-    case 'wipeRight':
-      style = { clipPath: `inset(0 0 0 ${(1 - progress) * 100}%)` }
-      break
-    default:
-      style = {}
-  }
-
-  return <AbsoluteFill style={style}>{children}</AbsoluteFill>
+  // Si un clip muy corto tiene entrada y salida a la vez, se anidan.
+  return capas.reduceRight<React.ReactNode>(
+    (contenido, capa) => (
+      <AbsoluteFill>
+        <AbsoluteFill style={capa.style}>{contenido}</AbsoluteFill>
+        {capa.overlay && <AbsoluteFill style={{ pointerEvents: 'none', ...capa.overlay }} />}
+      </AbsoluteFill>
+    ),
+    <AbsoluteFill>{children}</AbsoluteFill>,
+  ) as React.ReactElement
 }
 
 export const VideoSlideshow: React.FC<Props> = ({ config }) => {
@@ -131,7 +115,12 @@ export const VideoSlideshow: React.FC<Props> = ({ config }) => {
             durationInFrames={durationFrames}
             layout="none"
           >
-            <ClipContainer clip={clip} index={index}>
+            <ClipContainer
+              clip={clip}
+              index={index}
+              durationFrames={durationFrames}
+              next={config.clips[index + 1]?.transitionIn}
+            >
               {clip.type === 'image' ? (
                 <ImageSlide clip={clip} />
               ) : clip.type === 'video' ? (

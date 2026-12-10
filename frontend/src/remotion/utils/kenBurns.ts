@@ -37,6 +37,47 @@ export function applyKenBurns(
   return { scale, translateX, translateY }
 }
 
+/**
+ * Tamaño de la foto de adelante en fondo difuso, respecto de lo que ocupa
+ * entera: va de MIN a MAX con el zoom. MAX menor a 1 deja siempre un borde de
+ * fondo difuso a la vista alrededor de la foto; con MAX = 1 termina de borde a borde.
+ */
+export const ZOOM_FOTO_ENTERA = { min: 0.92, max: 1 }
+
+/**
+ * Movimiento para una foto que tiene que verse ENTERA (fondo difuso): nunca
+ * pasa de escala 1, así no se corta. Sigue la dirección del Ken Burns del clip:
+ * si acerca, la foto crece de ZOOM_FOTO_ENTERA.min a .max; si aleja, al revés; un paneo crece
+ * despacio y se desliza dentro del margen que deja el zoom. Estático, quieta.
+ */
+export function movimientoFotoEntera(
+  config: KenBurnsConfig,
+  frame: number,
+  totalFrames: number,
+): KenBurnsResult {
+  const quieto =
+    config.startScale === config.endScale && config.startX === config.endX && config.startY === config.endY
+  if (quieto) return { scale: ZOOM_FOTO_ENTERA.max, translateX: 0, translateY: 0 }
+
+  const raw = interpolate(frame, [0, Math.max(1, totalFrames - 1)], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  })
+  const t = easings[config.easing](raw)
+  const aleja = config.endScale < config.startScale
+  const avance = aleja ? 1 - t : t
+  const scale = ZOOM_FOTO_ENTERA.min + (ZOOM_FOTO_ENTERA.max - ZOOM_FOTO_ENTERA.min) * avance
+
+  // Margen libre a cada lado, en % del encuadre: lo que se achicó la foto.
+  const margen = ((1 - scale) / 2) * 100
+  const limitar = (v: number) => Math.max(-margen, Math.min(margen, v))
+  const panX = (config.startX + (config.endX - config.startX) * t) * 100
+  const panY = (config.startY + (config.endY - config.startY) * t) * 100
+  // translate() va después de scale(): se divide por la escala para que el
+  // desplazamiento quede en unidades de pantalla.
+  return { scale, translateX: limitar(panX) / scale, translateY: limitar(panY) / scale }
+}
+
 export const KEN_BURNS_PRESETS: Record<string, KenBurnsConfig> = {
   none: {
     startX: 0, startY: 0, startScale: 1.0,

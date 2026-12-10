@@ -33,6 +33,21 @@ const escalar = (px: number, resolucion: VideoResolution) => {
  * que TITLE_DEFAULT_FONT / SUBTITLE_DEFAULT_FONT en
  * frontend/src/constants/fonts.ts: si cambian, cambiarlos en los dos lados.
  */
+/**
+ * Transiciones que se van alternando por defecto ('variadas'): las suaves y
+ * cálidas, que van con cumpleaños y dedicatorias. Mismo orden siempre, así dos
+ * videos con las mismas fotos salen iguales.
+ */
+export const RUEDA_TRANSICIONES: TransitionType[] = [
+  'blurDissolve', 'lightLeak', 'zoomBlur', 'pushLeft', 'flash', 'cube', 'blurDissolve', 'heart',
+]
+
+/** Segundos de cada transición (igual que en frontend/src/remotion/utils/transitions.ts). */
+const DURACION_TRANSICION: Partial<Record<TransitionType, number>> = {
+  blurDissolve: 0.9, fadeBlack: 1, fadeWhite: 1, flash: 0.7, lightLeak: 1.1, zoomBlur: 0.7,
+  pushLeft: 0.7, pushRight: 0.7, whipPan: 0.5, cube: 0.9, iris: 0.9, heart: 1.1,
+}
+
 /** Cuadros por segundo de los videos del MCP, salvo que se pida otro. */
 export const FPS_POR_DEFECTO = 14
 
@@ -114,19 +129,42 @@ export interface OpcionesVideo {
   resolucion?: VideoResolution
   fps?: 14 | 15 | 24 | 30 | 60
   segundosPorImagen?: number
-  transicion?: TransitionType
+  transicion?: TransitionType | 'variadas'
   efecto?: string
   ajusteImagen?: ImageFitMode
+  /** Repetir las fotos si son pocas (ver MIN_FOTOS_SIN_REPETIR). Por defecto sí. */
+  repetirFotos?: boolean
 }
 
-export function armarConfig(o: OpcionesVideo): VideoConfig {
+/**
+ * Con menos de estas fotos y una canción, cada foto quedaría mucho tiempo en
+ * pantalla y el video se ve quieto: las fotos se pasan dos veces seguidas
+ * (1, 2, 3… y otra vez 1, 2, 3…). Estándar del negocio.
+ */
+export const MIN_FOTOS_SIN_REPETIR = 10
+
+/** Las fotos tal como van a salir en el video. */
+export function fotosDelVideo(o: Pick<OpcionesVideo, 'imagenes' | 'audio' | 'repetirFotos'>): Medio[] {
+  const repetir = (o.repetirFotos ?? true) && !!o.audio &&
+    o.imagenes.length >= 2 && o.imagenes.length < MIN_FOTOS_SIN_REPETIR
+  return repetir ? [...o.imagenes, ...o.imagenes] : o.imagenes
+}
+
+export function armarConfig(opciones: OpcionesVideo): VideoConfig {
+  const o = { ...opciones, imagenes: fotosDelVideo(opciones) }
   const resolucion = o.resolucion ?? VERTICAL
   // 14 fps por defecto: el render tarda menos de la mitad que a 30 y para un
   // slideshow de fotos (movimientos lentos) no se nota. Decisión del negocio.
   const fps = o.fps ?? FPS_POR_DEFECTO
-  const transicion: TransitionType = o.transicion ?? 'crossfade'
-  // Las transiciones duran medio segundo con cualquier fps.
-  const framesTransicion = transicion === 'none' ? 0 : Math.round(fps * 0.5)
+  // Transición de cada foto (la de la foto i es con la que ENTRA). 'variadas'
+  // va rotando las de RUEDA_TRANSICIONES. Cada una dura lo suyo en segundos,
+  // así se ve igual con cualquier fps.
+  const transicionDe = (i: number): TransitionType => {
+    const t = o.transicion ?? 'variadas'
+    return t === 'variadas' ? RUEDA_TRANSICIONES[i % RUEDA_TRANSICIONES.length] : t
+  }
+  const framesDe = (t: TransitionType) =>
+    t === 'none' ? 0 : Math.round(fps * (DURACION_TRANSICION[t] ?? 0.5))
 
   const clips: ClipConfig[] = []
 
@@ -158,8 +196,9 @@ export function armarConfig(o: OpcionesVideo): VideoConfig {
       // última foto termine junto con la canción y no antes.
       // Con título, la placa ocupa el principio de la canción y suma un solape más.
       const segTitulo = o.titulo ? 4 : 0
-      const nSolapes = o.imagenes.length - 1 + (o.titulo ? 1 : 0)
-      const solapes = nSolapes * (framesTransicion / fps)
+      // La primera foto solo se solapa si hay placa antes.
+      const solapes = o.imagenes.reduce(
+        (total, _, i) => (i === 0 && !o.titulo ? total : total + framesDe(transicionDe(i)) / fps), 0)
       return Math.max(2, (dur - segTitulo + solapes) / o.imagenes.length)
     }
     return 4
@@ -173,7 +212,7 @@ export function armarConfig(o: OpcionesVideo): VideoConfig {
       mediaUrl: medio.url,
       durationFrames: Math.max(Math.round(fps * 0.5), Math.round(segundosFoto * fps)),
       kenBurns: { ...EFECTOS[o.efecto ?? RUEDA_EFECTOS[i % RUEDA_EFECTOS.length]] ?? EFECTOS.ninguno },
-      transitionIn: { type: transicion, durationFrames: framesTransicion },
+      transitionIn: { type: transicionDe(i), durationFrames: framesDe(transicionDe(i)) },
       textOverlays: [],
       brightness: 0,
       contrast: 0,

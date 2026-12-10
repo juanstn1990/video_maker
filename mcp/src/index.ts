@@ -18,7 +18,7 @@ import {
   bajarVideo, estadoJob, estadoPedidos, linkDescarga, previsualizarFrame,
   renderizar, subirMedio, transcribir,
 } from './client.js'
-import { EFECTOS, armarConfig } from './buildConfig.js'
+import { EFECTOS, MIN_FOTOS_SIN_REPETIR, armarConfig, fotosDelVideo } from './buildConfig.js'
 import type { Medio, Subtitle, VideoConfig } from './types.js'
 import { bajarMedios, bajarPedido, listarPedidos, verMedios, type Pedido } from './whatsapp.js'
 
@@ -161,10 +161,19 @@ const opcionesVideo = {
   transicion: z.enum([
     'none', 'crossfade', 'fade', 'slideLeft', 'slideRight', 'slideUp', 'slideDown',
     'zoomIn', 'zoomOut', 'wipeLeft', 'wipeRight',
-  ]).optional().describe('Por defecto crossfade.'),
+    'blurDissolve', 'fadeBlack', 'fadeWhite', 'flash', 'lightLeak', 'zoomBlur',
+    'pushLeft', 'pushRight', 'whipPan', 'cube', 'iris', 'heart', 'variadas',
+  ]).optional().describe(
+    'Por defecto "variadas": alterna desenfoque, luz cálida, zoom con estela, empuje, destello, ' +
+    'cubo y corazón. Con un nombre, usa esa sola en todo el video.',
+  ),
   efecto: z.enum(Object.keys(EFECTOS) as [string, ...string[]]).optional().describe(
     'Movimiento Ken Burns para TODAS las fotos. Si no se pasa, se van alternando ' +
     'para que no quede repetitivo.',
+  ),
+  repetirFotos: z.boolean().optional().describe(
+    'Por defecto sí: con canción y menos de 10 fotos, las fotos se pasan dos veces para que el ' +
+    'video no se vea quieto. false para pasarlas una sola vez.',
   ),
   ajusteImagen: z.enum(['cover', 'contain', 'fill', 'blur']).optional().describe(
     'Por defecto automático: si la foto no tiene la forma del encuadre usa "blur" ' +
@@ -180,7 +189,7 @@ async function prepararConfig(args: Record<string, unknown>): Promise<{
   const a = args as {
     imagenes: string[]; audio?: string; letra?: string; subtitulos?: boolean
     titulo?: string; subtituloTitulo?: string; nombre?: string; resolucion?: never; fps?: never
-    segundosPorImagen?: number; transicion?: never; efecto?: string; ajusteImagen?: never
+    segundosPorImagen?: number; transicion?: never; efecto?: string; ajusteImagen?: never; repetirFotos?: boolean
   }
   const notas: string[] = []
 
@@ -209,7 +218,12 @@ async function prepararConfig(args: Record<string, unknown>): Promise<{
     resolucion: a.resolucion, fps: a.fps,
     segundosPorImagen: a.segundosPorImagen,
     transicion: a.transicion, efecto: a.efecto, ajusteImagen: a.ajusteImagen,
+    repetirFotos: a.repetirFotos,
   })
+  const vueltas = fotosDelVideo({ imagenes, audio, repetirFotos: a.repetirFotos }).length / imagenes.length
+  if (vueltas > 1) {
+    notas.push(`Son ${imagenes.length} fotos (menos de ${MIN_FOTOS_SIN_REPETIR}): se pasan dos veces para que el video no se vea quieto.`)
+  }
 
   const capturas = imagenes.filter((m) => m.screenshot?.cropped).length
   if (capturas > 0) notas.push(`${capturas} foto(s) eran capturas de pantalla: se recortaron a la foto, sin la interfaz.`)
