@@ -11,7 +11,9 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import fs from 'node:fs'
 import http from 'node:http'
+import path from 'node:path'
 import crypto from 'node:crypto'
 import { z } from 'zod'
 import {
@@ -64,6 +66,21 @@ async function transcribirConCache(mediaId: string, letra?: string) {
 }
 
 const texto = (t: string) => ({ content: [{ type: 'text' as const, text: t }] })
+
+/**
+ * La letra aprobada que bajar_marcados_whatsapp encontró en el chat queda como
+ * letra.txt junto a la canción. Si la canción viene de ahí y no pasaron otra
+ * letra, se usa esa: corrige los subtítulos (sobre todo los nombres).
+ */
+function letraJuntoAlAudio(audio?: string): string | undefined {
+  if (!audio || /^(https?:|data:|\/uploads\/)/.test(audio)) return undefined
+  try {
+    const t = fs.readFileSync(path.join(path.dirname(path.resolve(audio)), 'letra.txt'), 'utf8').trim()
+    return t || undefined
+  } catch {
+    return undefined
+  }
+}
 
 // ── Pedidos de WhatsApp ──────────────────────────────────────────────────
 
@@ -199,8 +216,10 @@ async function prepararConfig(args: Record<string, unknown>): Promise<{
   let subtitulos: Subtitle[] | undefined
   const queremosSubs = a.subtitulos ?? Boolean(audio)
   if (queremosSubs && audio) {
-    const r = await transcribirConCache(audio.mediaId, a.letra)
+    const letraChat = a.letra ? undefined : letraJuntoAlAudio(a.audio)
+    const r = await transcribirConCache(audio.mediaId, a.letra ?? letraChat)
     subtitulos = r.subtitles
+    if (letraChat) notas.push('Letra: la aprobada en el chat de WhatsApp (letra.txt del pedido).')
     notas.push(
       `Subtítulos: ${r.subtitles.length} segmentos` +
       (r.corrected ? ' (corregidos contra la letra)' : ' (transcripción directa de Whisper)'),
@@ -260,10 +279,11 @@ server.registerTool(
   },
   async ({ audio, letra }) => {
     const medio = await resolverMedio(audio)
-    const r = await transcribirConCache(medio.mediaId, letra)
+    const letraChat = letra ? undefined : letraJuntoAlAudio(audio)
+    const r = await transcribirConCache(medio.mediaId, letra ?? letraChat)
     const lineas = r.subtitles.map((s) => s.text.trim()).filter(Boolean)
     return texto([
-      `Letra (${lineas.length} fragmentos${r.corrected ? ', corregida contra la letra real' : ''}):`,
+      `Letra (${lineas.length} fragmentos${letraChat ? ', corregida con la letra aprobada en el chat' : r.corrected ? ', corregida contra la letra real' : ''}):`,
       ...lineas,
       ...(r.descartados.length ? ['', `(Se quitaron frases que Whisper inventó y no son de la canción: ${r.descartados.map((d) => `"${d.trim()}"`).join(', ')})`] : []),
       '',
@@ -464,6 +484,10 @@ server.registerTool(
       ...ok.map((f) => `  ${f.ruta}`),
       ...mal.map((f) => `  ${f.hora}: ${f.error}`),
       r.cancion?.ruta ? `Canción (🎼): ${r.cancion.ruta}` : r.cancion?.error ? `Canción (🎼): no se pudo bajar: ${r.cancion.error}` : 'Canción (🎼): no hay',
+      ...(r.letra
+        ? ['', `Letra aprobada en el chat (${r.letra.hora}), guardada en letra.txt. crear_video la usa sola para los subtítulos.`,
+           'Usala para el título y el subtítulo de la placa, con los nombres TAL CUAL están escritos acá:', '', r.letra.texto]
+        : []),
       ...(avisos.length ? ['', 'Avisos:', ...avisos.map((a) => `  - ${a}`)] : []),
       '',
       listo

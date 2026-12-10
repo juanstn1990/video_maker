@@ -494,11 +494,53 @@ async function fotosDeMarca(numero: string, m: Marca): Promise<{ filas: FilaMedi
   return { filas }
 }
 
+// ── Letra de la canción ─────────────────────────────────────────────────
+// Antes de hacer la canción, el equipo le manda al cliente la letra para que
+// la apruebe (con [Verse], [Chorus]...). La última versión que mandamos antes
+// de la canción es la que se cantó: sirve para corregir los subtítulos, sobre
+// todo los nombres, que Whisper suele entender mal.
+// Solo se leen mensajes NUESTROS (fromMe), nunca lo que escribe el cliente.
+
+export interface LetraDelChat {
+  texto: string
+  /** Hora del mensaje, para mostrar. */
+  hora: string
+}
+
+const MARCAS_DE_LETRA = /^\s*\[(verse|verso|chorus|coro|pre-?chorus|pre-?coro|bridge|puente|outro|intro|estrofa|hook)[^\]]*\]\s*$/im
+
+/** La última letra que mandamos en el chat antes de `hastaTs` (hasta 7 días antes). */
+export async function letraDelChat(numeroDado: string, hastaTs: string): Promise<LetraDelChat | undefined> {
+  const numero = normalizarNumero(numeroDado)
+  const filas = await consultar<{ texto: string; hora: string }>(`
+    select coalesce(m.message->>'conversation', m.message->'extendedTextMessage'->>'text') as texto,
+      to_char(to_timestamp(m."messageTimestamp") at time zone $2, 'YYYY-MM-DD HH24:MI') as hora
+    from "Message" m
+    where (m.key->>'remoteJid' like $1 or m.key->>'remoteJidAlt' like $1)
+      and coalesce((m.key->>'fromMe')::boolean, false)
+      and m."messageType" in ('conversation', 'extendedTextMessage')
+      and m."messageTimestamp" <= $3::bigint
+      and m."messageTimestamp" >= $3::bigint - 7 * 86400
+      and coalesce(m.message->>'conversation', m.message->'extendedTextMessage'->>'text') ~* '\\[(verse|verso|chorus|coro|bridge|puente|outro|estrofa)'
+    order by m."messageTimestamp" desc
+    limit 1`, [`%${numero}@%`, ZONA, hastaTs])
+  const fila = filas[0]
+  if (!fila?.texto || !MARCAS_DE_LETRA.test(fila.texto)) return undefined
+  const texto = fila.texto
+    .split('\n')
+    .filter((l) => !MARCAS_DE_LETRA.test(l))
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join('\n')
+  return texto ? { texto, hora: fila.hora } : undefined
+}
+
 /** Baja las fotos y la canción de un pedido, cada pedido en su carpeta. */
 export async function bajarPedido(pedido: Pedido, opciones: { carpeta?: string } = {}): Promise<{
   carpeta: string
   fotos: MedioBajado[]
   cancion?: MedioBajado
+  letra?: LetraDelChat
   avisos: string[]
 }> {
   const { numero, fotos: marcaFotos, cancion: marcaCancion } = pedido
@@ -530,5 +572,14 @@ export async function bajarPedido(pedido: Pedido, opciones: { carpeta?: string }
       ;[cancion] = await descargar(filas, carpeta, 'cancion_')
     }
   }
-  return { carpeta, fotos, cancion, avisos }
+  let letra: LetraDelChat | undefined
+  if (marcaCancion) {
+    letra = await letraDelChat(numero, marcaCancion.ts)
+    if (letra) {
+      fs.mkdirSync(carpeta, { recursive: true })
+      fs.writeFileSync(path.join(carpeta, 'letra.txt'), letra.texto + '\n')
+    }
+    else avisos.push('No encontré en el chat la letra que le mandamos al cliente: los subtítulos van con lo que entienda Whisper (revisar nombres).')
+  }
+  return { carpeta, fotos, cancion, letra, avisos }
 }
