@@ -7,6 +7,7 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { v4 as uuidv4 } from 'uuid'
 import type { UploadResponse } from '../types/api'
+import { prepararFoto } from '../utils/photo'
 
 const execFileAsync = promisify(execFile)
 
@@ -78,26 +79,20 @@ uploadRouter.post('/upload', upload.single('file'), async (req: Request, res: Re
 
   try {
     if (isImage) {
-      const img = sharp(file.path)
-      const meta = await img.metadata()
-
-      // Always convert to JPEG for web compatibility (fixes HEIC, TIFF, AVIF from iPhones, etc.)
+      // Siempre a JPEG (HEIC, TIFF, AVIF del iPhone, etc.), con la rotación EXIF
+      // aplicada y, si es una captura de pantalla, recortada a la foto.
       const webFilename = `${mediaId}.jpg`
       const webPath = path.join(UPLOADS_DIR, webFilename)
-      const needsConversion = !['jpeg', 'jpg', 'png', 'webp', 'gif'].includes((meta.format ?? '').toLowerCase())
-      if (needsConversion || meta.format !== 'jpeg') {
-        await sharp(file.path)
-          .jpeg({ quality: 92 })
-          .toFile(webPath)
-      } else {
-        // Already JPEG – just copy so we have a consistent filename pattern
-        fs.copyFileSync(file.path, webPath)
+      const originalFilename = `${mediaId}_original.jpg`
+      const foto = await prepararFoto(file.path, webPath, path.join(UPLOADS_DIR, originalFilename))
+      if (foto.captura) {
+        console.log(`Upload: ${originalName} era una captura (fondo ${foto.captura.fondo}), recortada a ${foto.width}x${foto.height}`)
       }
 
-      // Generate thumbnail
+      // Generate thumbnail (de la foto ya preparada, así se ve igual que en el video)
       const thumbFilename = `${mediaId}_thumb.jpg`
       const thumbPath = path.join(UPLOADS_DIR, thumbFilename)
-      await sharp(file.path)
+      await sharp(webPath)
         .resize(200, 200, { fit: 'inside' })
         .jpeg({ quality: 80 })
         .toFile(thumbPath)
@@ -107,17 +102,26 @@ uploadRouter.post('/upload', upload.single('file'), async (req: Request, res: Re
         filename: originalName,
         url: `/uploads/${webFilename}`,
         type: 'image',
-        width: meta.width,
-        height: meta.height,
+        width: foto.width,
+        height: foto.height,
         thumbnailUrl: `/uploads/${thumbFilename}`,
+        ...(foto.captura && {
+          screenshot: { cropped: true, originalUrl: `/uploads/${originalFilename}` },
+        }),
       }
       res.json(response)
     } else if (isAudio) {
+      // ffprobe sirve igual para audio que para video. Hace falta para poder
+      // repartir la duración de las imágenes a lo largo de la canción sin
+      // tener que cargar el archivo en el navegador primero.
+      const durationSeconds = await getVideoDuration(file.path)
+
       const response: UploadResponse = {
         mediaId,
         filename: originalName,
         url: fileUrl,
         type: 'audio',
+        durationSeconds,
       }
       res.json(response)
     } else if (isVideo) {

@@ -6,6 +6,7 @@ import { TitleSlide } from './TitleSlide'
 import { VideoSlide } from './VideoSlide'
 import { TextOverlayComponent } from './TextOverlay'
 import { SubtitleLayer } from './SubtitleLayer'
+import { useVideoFonts } from './utils/useVideoFonts'
 import { computeClipTimings, computeAudioWindow, computeAudioOffsetSeconds } from './utils/timing'
 
 // Inject Google Fonts link once per document (works in preview; Chromium loads from cache on render)
@@ -79,6 +80,7 @@ const ClipContainer: React.FC<{ clip: ClipConfig; index: number; children: React
 }
 
 export const VideoSlideshow: React.FC<Props> = ({ config }) => {
+  useVideoFonts(config)
   const { fps } = useVideoConfig()
   const timings = computeClipTimings(config.clips)
 

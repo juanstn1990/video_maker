@@ -1,0 +1,31 @@
+# Video maker
+
+Editor de videos (slideshows de fotos con canción y subtítulos): `frontend/` (React + Remotion), `backend/` (Express: subida, transcripción con Whisper, render), `mcp/` (servidor MCP para que un agente arme videos; ver `mcp/README.md`).
+
+## Estándares del negocio (respetar siempre)
+
+- **Todo video empieza con una placa de título de dos líneas acordes a la canción:** título (nombre de la persona o la ocasión) y subtítulo (frase corta de la letra). En el MCP son obligatorios (`titulo`, `subtituloTitulo`); la letra se lee con `letra_cancion`.
+- **Títulos: Agbalumo, 90 px.**
+- **Subtítulos: ADLaM Display, 72 px.**
+
+Están definidos en dos lugares, que tienen que coincidir:
+- `frontend/src/constants/fonts.ts` → `TITLE_DEFAULT_FONT`, `SUBTITLE_DEFAULT_FONT` (editor web).
+- `mcp/src/buildConfig.ts` → `FUENTE_TITULO`, `FUENTE_SUBTITULOS` (videos hechos por el MCP).
+
+No cambiarlos salvo que el usuario lo pida. Si un video armado a mano (`renderizar_config` o JSON propio) trae títulos o subtítulos, usar estas mismas fuentes y tamaños.
+
+Las fuentes de Google que use un video las baja el render solo y espera a tenerlas (`frontend/src/remotion/utils/useVideoFonts.ts`). Una fuente nueva para el selector del editor se agrega en `FONT_OPTIONS` y `GOOGLE_FONTS_URL` (`frontend/src/constants/fonts.ts`).
+
+## Material de WhatsApp
+
+Convención del equipo: en el chat del cliente se reacciona con 📷 a la primera foto (o al álbum) y con 🎼 a la canción. La herramienta del MCP `bajar_marcados_whatsapp` las encuentra sola; es la forma preferida de juntar el material (ver `mcp/README.md`).
+
+## Fotos
+
+Al subir una imagen el backend (`backend/src/utils/photo.ts`) aplica la rotación EXIF y, si es una captura de pantalla (Facebook, Instagram, WhatsApp, recuerdos con marco), la recorta a la foto. Encuadre automático: si tiene la orientación del video llena la pantalla; si no (horizontal o cuadrada en un video vertical), va entera con fondo difuminado. Con `DEBUG_CAPTURA=1` el backend explica por qué no detectó una captura.
+
+## Local
+
+- Backend: `cd backend && npx tsx src/index.ts` (puerto 3001; lee `../.env`).
+- Si la terminal ya trae una `OPENAI_API_KEY`, esa le gana a la del `.env` (dotenv no pisa variables existentes).
+- Hace falta `ffprobe` (paquete `ffmpeg` del sistema) para medir la duración de las canciones.

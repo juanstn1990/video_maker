@@ -26,15 +26,19 @@ export function resolutionAspect(resolution: VideoResolution): number {
   return w / h
 }
 
-// Cuánto puede diferir la foto del encuadre antes de que recortarla moleste.
-const ASPECT_TOLERANCE = 0.1
+// Cuánto se le puede recortar a una foto para que llene la pantalla. 1.45 =
+// se pierde hasta ~31% de la imagen: una vertical de celular (3:4) o de
+// Instagram (4:5) en un video 9:16 llena la pantalla perdiendo un poco de los
+// costados, que es lo que se espera. Una cuadrada o una horizontal perderían
+// demasiado, así que van enteras con fondo desenfocado.
+// OJO: la misma regla está en mcp/src/buildConfig.ts (ajusteAutomatico).
+const MAX_COVER_RATIO = 1.45
 
 /**
- * Qué ajuste darle a una imagen recién agregada al timeline. Si la foto no
- * tiene la forma del video (la típica horizontal en un proyecto vertical),
- * 'cover' le come los costados, así que arranca en 'blur': se ve entera y el
- * fondo lo rellena una copia desenfocada de ella misma. Si ya calza con el
- * encuadre, 'cover' como siempre.
+ * Qué ajuste darle a una imagen recién agregada al timeline: 'cover' (llena la
+ * pantalla) si tiene la misma orientación que el video y recortarla no se come
+ * demasiado; si no, 'blur' (se ve entera y el fondo lo rellena una copia
+ * desenfocada de ella misma).
  */
 export function pickAutoFitMode(
   resolution: VideoResolution,
@@ -43,5 +47,5 @@ export function pickAutoFitMode(
 ): ImageFitMode {
   if (!imageWidth || !imageHeight) return 'cover'
   const ratio = imageWidth / imageHeight / resolutionAspect(resolution)
-  return ratio > 1 + ASPECT_TOLERANCE || ratio < 1 / (1 + ASPECT_TOLERANCE) ? 'blur' : 'cover'
+  return ratio <= MAX_COVER_RATIO && ratio >= 1 / MAX_COVER_RATIO ? 'cover' : 'blur'
 }

@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express'
 import { bundle } from '@remotion/bundler'
-import { renderMedia, selectComposition } from '@remotion/renderer'
+import { renderMedia, renderStill, selectComposition } from '@remotion/renderer'
 import path from 'path'
 import fs from 'fs'
 import { v4 as uuidv4 } from 'uuid'
@@ -9,16 +9,105 @@ import type { VideoConfig } from '../types/video'
 export const RENDERS_DIR = process.env.RENDERS_DIR || '/tmp/vm_renders'
 fs.mkdirSync(RENDERS_DIR, { recursive: true })
 
-interface Job {
+export interface Job {
   status: 'queued' | 'bundling' | 'rendering' | 'completed' | 'error' | 'cancelled'
   progress: number
   message: string
   outputFile?: string
   error?: string
   cancelled?: boolean
+  /** URL a la que avisar cuando el render termina (ej. un Webhook de n8n). */
+  webhook?: string
+  /** Base pública para armar el link de descarga que se manda en el aviso. */
+  baseUrl?: string
+  finishedAt?: string
 }
 
 export const jobs = new Map<string, Job>()
+
+// ── Persistencia ─────────────────────────────────────────────────────────
+// Los jobs viven en memoria, pero al terminar se guardan junto al mp4
+// (RENDERS_DIR/<jobId>.json): así el link de descarga sigue andando después de
+// reiniciar el backend. RENDERS_DIR tiene que ser un volumen persistente.
+
+const rutaEstado = (jobId: string) => path.join(RENDERS_DIR, `${jobId}.json`)
+const ID_VALIDO = /^[0-9a-f-]{36}$/i
+
+function guardarEstado(jobId: string, job: Job) {
+  const { cancelled, ...resto } = job
+  try {
+    fs.writeFileSync(rutaEstado(jobId), JSON.stringify(resto, null, 2))
+  } catch (err) {
+    console.error(`No se pudo guardar el estado del job ${jobId}:`, err)
+  }
+}
+
+/** El job en memoria o, si el backend se reinició, el guardado en disco. */
+export function getJob(jobId: string): Job | undefined {
+  const enMemoria = jobs.get(jobId)
+  if (enMemoria) return enMemoria
+  if (!ID_VALIDO.test(jobId)) return undefined
+  try {
+    const job = JSON.parse(fs.readFileSync(rutaEstado(jobId), 'utf8')) as Job
+    jobs.set(jobId, job)
+    return job
+  } catch {}
+  // Renders de antes de que existiera el .json: si está el mp4, está listo.
+  const mp4 = path.join(RENDERS_DIR, `${jobId}.mp4`)
+  if (fs.existsSync(mp4)) {
+    const job: Job = { status: 'completed', progress: 100, message: 'Video listo', outputFile: mp4 }
+    jobs.set(jobId, job)
+    return job
+  }
+  return undefined
+}
+
+// ── Aviso al terminar ────────────────────────────────────────────────────
+
+function linkDescarga(jobId: string, job: Job): string {
+  const base = (process.env.PUBLIC_BASE_URL || job.baseUrl || '').replace(/\/$/, '')
+  return `${base}/api/download/${jobId}`
+}
+
+/** POST al webhook con el resultado. Reintenta 3 veces (n8n puede estar reiniciando). */
+async function avisarWebhook(jobId: string, job: Job) {
+  if (!job.webhook) return
+  const cuerpo = {
+    jobId,
+    status: job.status,
+    message: job.message,
+    ...(job.status === 'completed' ? { downloadUrl: linkDescarga(jobId, job) } : {}),
+    ...(job.error ? { error: job.error } : {}),
+  }
+  for (let intento = 1; intento <= 3; intento++) {
+    try {
+      const r = await fetch(job.webhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cuerpo),
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (r.ok) {
+        console.log(`Webhook del job ${jobId} avisado (${job.status})`)
+        return
+      }
+      console.warn(`Webhook del job ${jobId}: respondió ${r.status} (intento ${intento})`)
+    } catch (err) {
+      console.warn(`Webhook del job ${jobId}: ${err} (intento ${intento})`)
+    }
+    await new Promise((ok) => setTimeout(ok, intento * 5_000))
+  }
+  console.error(`Webhook del job ${jobId}: no se pudo avisar a ${job.webhook}`)
+}
+
+/** Al terminar (bien, mal o cancelado): guardar en disco y avisar. */
+function terminar(jobId: string) {
+  const job = jobs.get(jobId)
+  if (!job || !['completed', 'error', 'cancelled'].includes(job.status)) return
+  job.finishedAt = new Date().toISOString()
+  guardarEstado(jobId, job)
+  void avisarWebhook(jobId, job)
+}
 
 let bundleCache: string | null = null
 // Track the entry point mtime to auto-invalidate the bundle when source changes
@@ -53,15 +142,25 @@ function getLatestMtime(dir: string): number {
 export const renderRouter = Router()
 
 renderRouter.post('/render', async (req: Request, res: Response) => {
-  const { config, fastMode } = req.body as { config: VideoConfig; fastMode?: boolean }
+  const { config, fastMode, webhook } = req.body as { config: VideoConfig; fastMode?: boolean; webhook?: string }
   if (!config) {
     res.status(400).json({ error: 'Se requiere una configuración de video' })
     return
   }
+  if (webhook !== undefined && !/^https?:\/\/\S+$/i.test(webhook)) {
+    res.status(400).json({ error: 'webhook tiene que ser una URL http(s)' })
+    return
+  }
 
   const jobId = uuidv4()
-  jobs.set(jobId, { status: 'queued', progress: 0, message: 'En cola...' })
-  res.json({ jobId })
+  jobs.set(jobId, {
+    status: 'queued',
+    progress: 0,
+    message: 'En cola...',
+    webhook,
+    baseUrl: `${req.protocol}://${req.get('host')}`,
+  })
+  res.json({ jobId, downloadUrl: linkDescarga(jobId, jobs.get(jobId)!) })
 
   // Run render in background
   runRender(jobId, config, fastMode ?? false).catch((err) => {
@@ -69,9 +168,60 @@ renderRouter.post('/render', async (req: Request, res: Response) => {
     // Inner runRender already updates the job; this is a safety net
     const existing = jobs.get(jobId)
     if (existing && existing.status !== 'error') {
-      jobs.set(jobId, { status: 'error', progress: 0, message: String(err), error: String(err) })
+      jobs.set(jobId, { ...existing, status: 'error', progress: 0, message: String(err), error: String(err) })
     }
-  })
+  }).finally(() => terminar(jobId))
+})
+
+// Renderiza un solo frame y lo devuelve como PNG. Pensado para que un agente
+// (vía MCP) pueda MIRAR cómo va a quedar el video antes de gastar un render
+// completo: es el mismo bundle y los mismos componentes, así que lo que se ve
+// acá es lo que sale en el mp4.
+renderRouter.post('/still', async (req: Request, res: Response) => {
+  const { config, frame, scale } = req.body as {
+    config?: VideoConfig
+    frame?: number
+    scale?: number
+  }
+  if (!config) {
+    res.status(400).json({ error: 'Se requiere una configuración de video' })
+    return
+  }
+
+  const outputFile = path.join(RENDERS_DIR, `still-${uuidv4()}.png`)
+  try {
+    const serveUrl = await getBundle()
+    const renderConfig = rewriteMediaUrls(config)
+    const composition = await selectComposition({
+      serveUrl,
+      id: 'VideoSlideshow',
+      inputProps: { config: renderConfig },
+    })
+
+    const maxFrame = Math.max(0, composition.durationInFrames - 1)
+    const targetFrame = Math.min(Math.max(0, Math.round(frame ?? 0)), maxFrame)
+
+    await renderStill({
+      composition,
+      serveUrl,
+      output: outputFile,
+      frame: targetFrame,
+      inputProps: { config: renderConfig },
+      // Media chica por defecto: alcanza para juzgar el encuadre y tarda la mitad.
+      scale: scale ?? 0.5,
+      browserExecutable: process.env.CHROME_PATH || undefined,
+      chromiumOptions: { disableWebSecurity: true },
+    })
+
+    res.sendFile(outputFile, (err) => {
+      fs.existsSync(outputFile) && fs.unlinkSync(outputFile)
+      if (err && !res.headersSent) res.status(500).json({ error: 'Error al enviar el frame' })
+    })
+  } catch (err) {
+    fs.existsSync(outputFile) && fs.unlinkSync(outputFile)
+    console.error('Error renderizando frame:', err)
+    res.status(500).json({ error: String(err) })
+  }
 })
 
 renderRouter.get('/progress/:jobId', (req: Request, res: Response) => {

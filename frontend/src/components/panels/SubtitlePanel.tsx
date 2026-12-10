@@ -6,6 +6,7 @@ import { Select } from '../ui/Select'
 import { ColorInput } from '../ui/ColorInput'
 import { FontPicker } from '../ui/FontPicker'
 import { v4 as uuidv4 } from 'uuid'
+import { SUBTITLE_DEFAULT_FONT } from '../../constants/fonts'
 import type { SubtitleConfig, Subtitle, SubtitleAnimation } from '../../types/video'
 
 const ANIMATION_OPTIONS: { value: SubtitleAnimation; label: string }[] = [
@@ -30,8 +31,8 @@ const SUBTITLE_STYLE_OPTIONS = [
 const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   enabled: true,
   subtitles: [],
-  fontFamily: 'sans-serif',
-  fontSize: 56,
+  fontFamily: SUBTITLE_DEFAULT_FONT.family,
+  fontSize: SUBTITLE_DEFAULT_FONT.size,
   color: '#ffffff',
   strokeColor: '#000000',
   strokeWidth: 3,

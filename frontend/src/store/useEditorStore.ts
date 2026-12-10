@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { immer } from 'zustand/middleware/immer'
 import { v4 as uuidv4 } from 'uuid'
+import { TITLE_DEFAULT_FONT } from '../constants/fonts'
 import type {
   VideoConfig,
   ClipConfig,
@@ -257,8 +258,8 @@ export const useEditorStore = create<EditorStore>()(
           id: uid(),
           type: 'title',
           text: 'Título',
-          fontSize: 80,
-          fontFamily: 'sans-serif',
+          fontSize: TITLE_DEFAULT_FONT.size,
+          fontFamily: TITLE_DEFAULT_FONT.family,
           color: '#ffffff',
           backgroundColor: '#000000',
           durationFrames: state.config.fps * 4,
