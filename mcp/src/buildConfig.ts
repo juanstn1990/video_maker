@@ -10,7 +10,21 @@ import type {
  * un video armado por el agente tiene que verse igual que uno armado a mano,
  * y tiene que poder abrirse después en el editor para retocarlo.
  */
-export const VERTICAL: VideoResolution = '1080x1920'
+/**
+ * Resolución por defecto: 720x1280. Para WhatsApp se ve igual, pesa menos y
+ * renderiza más rápido. Decisión del negocio.
+ */
+export const VERTICAL: VideoResolution = '720x1280'
+
+/**
+ * Los tamaños de letra del estándar (90 / 72 px) están pensados sobre 1080 de
+ * ancho. En otras resoluciones se escalan para que el video se vea igual.
+ */
+const REFERENCIA_PX = 1080
+const escalar = (px: number, resolucion: VideoResolution) => {
+  const [w, h] = resolucion.split('x').map(Number)
+  return Math.round(px * Math.min(w, h) / REFERENCIA_PX)
+}
 
 /** Idéntico a DEFAULT_SUBTITLE_CONFIG en components/panels/SubtitlePanel.tsx. */
 /**
@@ -19,6 +33,9 @@ export const VERTICAL: VideoResolution = '1080x1920'
  * que TITLE_DEFAULT_FONT / SUBTITLE_DEFAULT_FONT en
  * frontend/src/constants/fonts.ts: si cambian, cambiarlos en los dos lados.
  */
+/** Cuadros por segundo de los videos del MCP, salvo que se pida otro. */
+export const FPS_POR_DEFECTO = 14
+
 export const FUENTE_TITULO = { familia: 'Agbalumo', tamano: 90 } as const
 export const FUENTE_SUBTITULOS = { familia: 'ADLaM Display', tamano: 72 } as const
 
@@ -95,7 +112,7 @@ export interface OpcionesVideo {
   subtituloTitulo?: string
   nombre?: string
   resolucion?: VideoResolution
-  fps?: 15 | 24 | 30 | 60
+  fps?: 14 | 15 | 24 | 30 | 60
   segundosPorImagen?: number
   transicion?: TransitionType
   efecto?: string
@@ -104,9 +121,12 @@ export interface OpcionesVideo {
 
 export function armarConfig(o: OpcionesVideo): VideoConfig {
   const resolucion = o.resolucion ?? VERTICAL
-  const fps = o.fps ?? 30
+  // 14 fps por defecto: el render tarda menos de la mitad que a 30 y para un
+  // slideshow de fotos (movimientos lentos) no se nota. Decisión del negocio.
+  const fps = o.fps ?? FPS_POR_DEFECTO
   const transicion: TransitionType = o.transicion ?? 'crossfade'
-  const framesTransicion = transicion === 'none' ? 0 : 15
+  // Las transiciones duran medio segundo con cualquier fps.
+  const framesTransicion = transicion === 'none' ? 0 : Math.round(fps * 0.5)
 
   const clips: ClipConfig[] = []
 
@@ -116,12 +136,12 @@ export function armarConfig(o: OpcionesVideo): VideoConfig {
       type: 'title',
       text: o.titulo,
       ...(o.subtituloTitulo ? { subtext: o.subtituloTitulo } : {}),
-      fontSize: FUENTE_TITULO.tamano,
+      fontSize: escalar(FUENTE_TITULO.tamano, resolucion),
       fontFamily: FUENTE_TITULO.familia,
       color: '#ffffff',
       backgroundColor: '#000000',
       durationFrames: fps * 4,
-      transitionIn: { type: 'fade', durationFrames: 15 },
+      transitionIn: { type: 'fade', durationFrames: Math.round(fps * 0.5) },
       textOverlays: [],
       animationIn: 'fadeIn',
       animationOut: 'fadeIn',
@@ -151,7 +171,7 @@ export function armarConfig(o: OpcionesVideo): VideoConfig {
       type: 'image',
       mediaId: medio.mediaId,
       mediaUrl: medio.url,
-      durationFrames: Math.max(15, Math.round(segundosFoto * fps)),
+      durationFrames: Math.max(Math.round(fps * 0.5), Math.round(segundosFoto * fps)),
       kenBurns: { ...EFECTOS[o.efecto ?? RUEDA_EFECTOS[i % RUEDA_EFECTOS.length]] ?? EFECTOS.ninguno },
       transitionIn: { type: transicion, durationFrames: framesTransicion },
       textOverlays: [],
@@ -180,7 +200,12 @@ export function armarConfig(o: OpcionesVideo): VideoConfig {
 
   const subtitleConfig: SubtitleConfig | null =
     o.subtitulos && o.subtitulos.length > 0
-      ? { ...SUBTITULOS_POR_DEFECTO, subtitles: o.subtitulos }
+      ? {
+          ...SUBTITULOS_POR_DEFECTO,
+          fontSize: escalar(SUBTITULOS_POR_DEFECTO.fontSize, resolucion),
+          strokeWidth: Math.max(1, escalar(SUBTITULOS_POR_DEFECTO.strokeWidth, resolucion)),
+          subtitles: o.subtitulos,
+        }
       : null
 
   return {
