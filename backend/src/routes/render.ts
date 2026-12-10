@@ -21,7 +21,12 @@ export interface Job {
   /** Base pública para armar el link de descarga que se manda en el aviso. */
   baseUrl?: string
   finishedAt?: string
+  createdAt?: string
+  /** Pedido de WhatsApp (📷 + 🎼) que generó este video, para no hacerlo dos veces. */
+  pedido?: string
 }
+
+const FINALES = ['completed', 'error', 'cancelled']
 
 export const jobs = new Map<string, Job>()
 
@@ -42,13 +47,26 @@ function guardarEstado(jobId: string, job: Job) {
   }
 }
 
+/**
+ * Lee un job del disco. Si quedó a medias (el backend se reinició mientras
+ * renderizaba), ya no va a terminar: se informa como error.
+ */
+function leerEstado(jobId: string): Job {
+  const job = JSON.parse(fs.readFileSync(rutaEstado(jobId), 'utf8')) as Job
+  if (!FINALES.includes(job.status) && !jobs.has(jobId)) {
+    job.status = 'error'
+    job.error = job.message = 'El render se interrumpió (se reinició el backend)'
+  }
+  return job
+}
+
 /** El job en memoria o, si el backend se reinició, el guardado en disco. */
 export function getJob(jobId: string): Job | undefined {
   const enMemoria = jobs.get(jobId)
   if (enMemoria) return enMemoria
   if (!ID_VALIDO.test(jobId)) return undefined
   try {
-    const job = JSON.parse(fs.readFileSync(rutaEstado(jobId), 'utf8')) as Job
+    const job = leerEstado(jobId)
     jobs.set(jobId, job)
     return job
   } catch {}
@@ -103,7 +121,7 @@ async function avisarWebhook(jobId: string, job: Job) {
 /** Al terminar (bien, mal o cancelado): guardar en disco y avisar. */
 function terminar(jobId: string) {
   const job = jobs.get(jobId)
-  if (!job || !['completed', 'error', 'cancelled'].includes(job.status)) return
+  if (!job || !FINALES.includes(job.status)) return
   job.finishedAt = new Date().toISOString()
   guardarEstado(jobId, job)
   void avisarWebhook(jobId, job)
@@ -141,14 +159,61 @@ function getLatestMtime(dir: string): number {
 
 export const renderRouter = Router()
 
+const ID_PEDIDO = /^[\w-]{1,80}$/
+
+/**
+ * Estado de pedidos de WhatsApp: para cada id, el mejor render que tiene
+ * (terminado > en curso > el último fallido). Lo usa el MCP para saber qué
+ * pedidos ya están hechos. GET /api/pedidos?ids=a,b
+ */
+renderRouter.get('/pedidos', (req: Request, res: Response) => {
+  const ids = String(req.query.ids ?? '').split(',').filter((x) => ID_PEDIDO.test(x))
+  if (!ids.length) {
+    res.status(400).json({ error: 'Pasá ids=pedido1,pedido2' })
+    return
+  }
+  const buscados = new Set(ids)
+  const candidatos = new Map<string, Job>()
+  for (const [id, job] of jobs) if (job.pedido && buscados.has(job.pedido)) candidatos.set(id, job)
+  let archivos: string[] = []
+  try { archivos = fs.readdirSync(RENDERS_DIR).filter((f) => f.endsWith('.json')) } catch {}
+  for (const f of archivos) {
+    const id = f.slice(0, -5)
+    if (candidatos.has(id) || !ID_VALIDO.test(id)) continue
+    try {
+      const job = leerEstado(id)
+      if (job.pedido && buscados.has(job.pedido)) candidatos.set(id, job)
+    } catch {}
+  }
+  const peso = (j: Job) => (j.status === 'completed' ? 3 : FINALES.includes(j.status) ? 1 : 2)
+  const resultado: Record<string, unknown> = {}
+  for (const [jobId, job] of candidatos) {
+    const actual = resultado[job.pedido!] as { peso: number; fecha: string } | undefined
+    const fecha = job.finishedAt ?? job.createdAt ?? ''
+    if (actual && (actual.peso > peso(job) || (actual.peso === peso(job) && actual.fecha >= fecha))) continue
+    resultado[job.pedido!] = {
+      peso: peso(job), fecha, jobId, status: job.status, message: job.message,
+      ...(job.status === 'completed' ? { downloadUrl: linkDescarga(jobId, job) } : {}),
+    }
+  }
+  for (const v of Object.values(resultado) as Record<string, unknown>[]) delete v.peso
+  res.json(resultado)
+})
+
 renderRouter.post('/render', async (req: Request, res: Response) => {
-  const { config, fastMode, webhook } = req.body as { config: VideoConfig; fastMode?: boolean; webhook?: string }
+  const { config, fastMode, webhook, pedido } = req.body as {
+    config: VideoConfig; fastMode?: boolean; webhook?: string; pedido?: string
+  }
   if (!config) {
     res.status(400).json({ error: 'Se requiere una configuración de video' })
     return
   }
   if (webhook !== undefined && !/^https?:\/\/\S+$/i.test(webhook)) {
     res.status(400).json({ error: 'webhook tiene que ser una URL http(s)' })
+    return
+  }
+  if (pedido !== undefined && !ID_PEDIDO.test(pedido)) {
+    res.status(400).json({ error: 'pedido inválido' })
     return
   }
 
@@ -159,7 +224,12 @@ renderRouter.post('/render', async (req: Request, res: Response) => {
     message: 'En cola...',
     webhook,
     baseUrl: `${req.protocol}://${req.get('host')}`,
+    createdAt: new Date().toISOString(),
+    pedido,
   })
+  // Se guarda ya: si el backend se reinicia a mitad del render, el pedido
+  // queda como interrumpido (y se puede volver a hacer) en vez de perderse.
+  if (pedido) guardarEstado(jobId, jobs.get(jobId)!)
   res.json({ jobId, downloadUrl: linkDescarga(jobId, jobs.get(jobId)!) })
 
   // Run render in background

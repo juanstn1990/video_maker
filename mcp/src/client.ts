@@ -252,13 +252,28 @@ export const PUBLIC_URL = (process.env.VIDEO_MAKER_PUBLIC_URL ?? BASE_URL).repla
 export const linkDescarga = (jobId: string) => `${PUBLIC_URL}/api/download/${jobId}`
 
 /** Manda a renderizar. Con `webhook`, el backend le avisa ahí cuando termina. */
-export async function renderizar(config: VideoConfig, rapido = false, webhook?: string): Promise<string> {
+export async function renderizar(
+  config: VideoConfig, rapido = false, webhook?: string, pedido?: string,
+): Promise<string> {
   const r = await api<{ jobId: string }>('/api/render', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ config, fastMode: rapido, ...(webhook ? { webhook } : {}) }),
+    body: JSON.stringify({ config, fastMode: rapido, ...(webhook ? { webhook } : {}), ...(pedido ? { pedido } : {}) }),
   })
   return r.jobId
+}
+
+export interface EstadoPedido {
+  jobId: string
+  status: string
+  message: string
+  downloadUrl?: string
+}
+
+/** Qué render tiene cada pedido de WhatsApp (los que no tienen ninguno no aparecen). */
+export async function estadoPedidos(ids: string[]): Promise<Record<string, EstadoPedido>> {
+  if (!ids.length) return {}
+  return api<Record<string, EstadoPedido>>(`/api/pedidos?ids=${ids.map(encodeURIComponent).join(',')}`)
 }
 
 export async function estadoJob(jobId: string) {

@@ -342,19 +342,94 @@ interface Marca {
   ts: string
 }
 
-/** Las reacciones NUESTRAS en el chat, de la más nueva a la más vieja. */
-async function marcas(numero: string, emojis: string[]): Promise<Marca[]> {
-  return consultar<Marca>(`
-    select r.message->'reactionMessage'->>'text' as emoji,
-      to_char(to_timestamp(r."messageTimestamp") at time zone $2, 'YYYY-MM-DD HH24:MI') as cuando,
+const sinVariante = (e: string) => e.replace(/\uFE0F/g, '')
+
+/**
+ * Las marcas VIGENTES del chat: por cada mensaje, sólo cuenta nuestra última
+ * reacción. Si se quitó (WhatsApp manda una reacción vacía) o se cambió por
+ * otro emoji, ese mensaje ya no está marcado. Ordenadas por la hora del medio.
+ */
+async function marcasVigentes(numero: string): Promise<{ fotos: Marca[]; canciones: Marca[] }> {
+  const filas = await consultar<Marca>(`
+    select v.emoji, v.cuando,
       t.id as "mensajeId", t."messageType" as tipo, t.key->>'id' as "claveWhatsapp", t."messageTimestamp"::text as ts
-    from "Message" r
-    join "Message" t on t.key->>'id' = r.message->'reactionMessage'->'key'->>'id' and t."instanceId" = r."instanceId"
-    where r."messageType" = 'reactionMessage'
-      and coalesce((r.key->>'fromMe')::boolean, false)
-      and (r.key->>'remoteJid' like $1 or r.key->>'remoteJidAlt' like $1)
-      and regexp_replace(r.message->'reactionMessage'->>'text', '\uFE0F', '', 'g') = any($3)
-    order by r."messageTimestamp" desc`, [`%${numero}@%`, ZONA, emojis])
+    from (
+      select distinct on (r."instanceId", r.message->'reactionMessage'->'key'->>'id')
+        coalesce(r.message->'reactionMessage'->>'text', '') as emoji,
+        to_char(to_timestamp(r."messageTimestamp") at time zone $2, 'YYYY-MM-DD HH24:MI') as cuando,
+        r.message->'reactionMessage'->'key'->>'id' as clave, r."instanceId" as instancia
+      from "Message" r
+      where r."messageType" = 'reactionMessage'
+        and jsonb_typeof(r.message) = 'object'
+        and coalesce((r.key->>'fromMe')::boolean, false)
+        and (r.key->>'remoteJid' like $1 or r.key->>'remoteJidAlt' like $1)
+      order by r."instanceId", r.message->'reactionMessage'->'key'->>'id', r."messageTimestamp" desc, r.id desc
+    ) v
+    join "Message" t on t.key->>'id' = v.clave and t."instanceId" = v.instancia
+    order by t."messageTimestamp"`, [`%${numero}@%`, ZONA])
+  const con = (emojis: string[]) => filas.filter((f) => emojis.includes(sinVariante(f.emoji)))
+  return { fotos: con(EMOJIS_FOTOS), canciones: con(EMOJIS_CANCION) }
+}
+
+// ── Pedidos ──────────────────────────────────────────────────────────────
+// Un cliente puede pedir varios videos en el mismo chat. Cada 📷 se empareja
+// con la 🎼 más cercana en el tiempo (como máximo 24 h de distancia): cada par
+// es un pedido. Un 📷 o una 🎼 sin pareja es un pedido incompleto.
+
+const MAX_DISTANCIA_PAR = 24 * 3600
+
+export interface Pedido {
+  /** Estable mientras no cambien sus marcas. Se le pasa a crear_video. */
+  id: string
+  numero: string
+  fotos?: Marca
+  cancion?: Marca
+  completo: boolean
+  /** Hora del primer medio del pedido (para ordenar y mostrar). */
+  hora: string
+}
+
+const horaDeTs = (ts: string) =>
+  new Date(Number(ts) * 1000).toLocaleString('sv-SE', { timeZone: ZONA }).slice(0, 16)
+
+/**
+ * Empareja cada 📷 con la 🎼 más cercana (primero los pares más cercanos),
+ * a no más de 24 h. Lo que queda sin pareja sale solo.
+ */
+export function emparejar<T extends { ts: string }>(fotos: T[], canciones: T[]): [T | undefined, T | undefined][] {
+  const pares: [number, number, number][] = []
+  fotos.forEach((f, i) => canciones.forEach((c, j) => {
+    const d = Math.abs(Number(f.ts) - Number(c.ts))
+    if (d <= MAX_DISTANCIA_PAR) pares.push([d, i, j])
+  }))
+  pares.sort((a, b) => a[0] - b[0])
+  const fotoUsada = new Map<number, number>()
+  const cancionUsada = new Set<number>()
+  for (const [, i, j] of pares) {
+    if (fotoUsada.has(i) || cancionUsada.has(j)) continue
+    fotoUsada.set(i, j)
+    cancionUsada.add(j)
+  }
+  return [
+    ...fotos.map((f, i): [T | undefined, T | undefined] => [f, fotoUsada.has(i) ? canciones[fotoUsada.get(i)!] : undefined]),
+    ...canciones.filter((_, j) => !cancionUsada.has(j)).map((c): [T | undefined, T | undefined] => [undefined, c]),
+  ]
+}
+
+export async function listarPedidos(numeroDado: string): Promise<Pedido[]> {
+  const numero = normalizarNumero(numeroDado)
+  const { fotos, canciones } = await marcasVigentes(numero)
+  const emparejados = emparejar(fotos, canciones)
+  const armar = (f?: Marca, c?: Marca): Pedido => {
+    const clave = `${f?.claveWhatsapp ?? ''}|${c?.claveWhatsapp ?? ''}`
+    const ts = Math.min(...[f, c].filter((x): x is Marca => !!x).map((x) => Number(x.ts)))
+    return {
+      id: `${numero}-${crypto.createHash('sha1').update(clave).digest('hex').slice(0, 8)}`,
+      numero, fotos: f, cancion: c, completo: !!(f && c), hora: horaDeTs(String(ts)),
+    }
+  }
+  const pedidos = emparejados.map(([f, c]) => armar(f, c))
+  return pedidos.sort((a, b) => a.hora.localeCompare(b.hora))
 }
 
 async function filasPorCondicion(condicion: string, params: unknown[]): Promise<FilaMedio[]> {
@@ -419,22 +494,16 @@ async function fotosDeMarca(numero: string, m: Marca): Promise<{ filas: FilaMedi
   return { filas }
 }
 
-export async function bajarMarcados(opciones: { numero: string; carpeta?: string }): Promise<{
+/** Baja las fotos y la canción de un pedido, cada pedido en su carpeta. */
+export async function bajarPedido(pedido: Pedido, opciones: { carpeta?: string } = {}): Promise<{
   carpeta: string
   fotos: MedioBajado[]
   cancion?: MedioBajado
   avisos: string[]
 }> {
-  const numero = normalizarNumero(opciones.numero)
+  const { numero, fotos: marcaFotos, cancion: marcaCancion } = pedido
   const avisos: string[] = []
-  const [marcaFotos] = await marcas(numero, EMOJIS_FOTOS)
-  const [marcaCancion] = await marcas(numero, EMOJIS_CANCION)
-  if (!marcaFotos && !marcaCancion) {
-    throw new VideoMakerError(
-      `No hay marcas en el chat de ${numero}: reaccioná con 📷 a la primera foto (o al álbum) y con 🎼 a la canción.`,
-    )
-  }
-  const carpeta = path.resolve(opciones.carpeta ?? path.join(OUT_DIR, 'whatsapp', `${numero}_marcados`))
+  const carpeta = path.resolve(opciones.carpeta ?? path.join(OUT_DIR, 'whatsapp', `pedido_${pedido.id}`))
   fs.rmSync(carpeta, { recursive: true, force: true })
 
   let fotos: MedioBajado[] = []

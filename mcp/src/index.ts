@@ -15,12 +15,12 @@ import http from 'node:http'
 import crypto from 'node:crypto'
 import { z } from 'zod'
 import {
-  bajarVideo, estadoJob, linkDescarga, previsualizarFrame,
+  bajarVideo, estadoJob, estadoPedidos, linkDescarga, previsualizarFrame,
   renderizar, subirMedio, transcribir,
 } from './client.js'
 import { EFECTOS, armarConfig } from './buildConfig.js'
 import type { Medio, Subtitle, VideoConfig } from './types.js'
-import { bajarMarcados, bajarMedios, verMedios } from './whatsapp.js'
+import { bajarMedios, bajarPedido, listarPedidos, verMedios, type Pedido } from './whatsapp.js'
 
 
 // Los medios subidos se recuerdan por origen para que previsualizar y después
@@ -48,6 +48,56 @@ async function transcribirConCache(mediaId: string, letra?: string) {
 }
 
 const texto = (t: string) => ({ content: [{ type: 'text' as const, text: t }] })
+
+// ── Pedidos de WhatsApp ──────────────────────────────────────────────────
+
+/** Archivo bajado de un pedido → id del pedido, para que crear_video lo sepa solo. */
+const pedidoDeArchivo = new Map<string, string>()
+/**
+ * Pedidos que este proceso entregó hace poco y todavía no tienen render: así
+ * dos llamadas seguidas (ej. dos ejecuciones de n8n) no toman el mismo.
+ */
+const reservados = new Map<string, number>()
+const RESERVA_MS = 30 * 60_000
+
+type EstadoDePedido = 'incompleto' | 'pendiente' | 'en proceso' | 'hecho'
+
+async function pedidosConEstado(numero: string) {
+  const pedidos = await listarPedidos(numero)
+  const renders = await estadoPedidos(pedidos.map((p) => p.id))
+  return pedidos.map((p, i) => {
+    const render = renders[p.id]
+    const reservado = (reservados.get(p.id) ?? 0) > Date.now() - RESERVA_MS
+    const estado: EstadoDePedido = !p.completo ? 'incompleto'
+      : render?.status === 'completed' ? 'hecho'
+      : render && !['error', 'cancelled'].includes(render.status) ? 'en proceso'
+      : reservado ? 'en proceso'
+      : 'pendiente'
+    return { ...p, numeroDePedido: i + 1, estado, render }
+  })
+}
+
+function describirPedido(p: Pedido & { numeroDePedido: number; estado: EstadoDePedido; render?: { status: string; downloadUrl?: string } }) {
+  const partes = [
+    `Pedido ${p.numeroDePedido} (${p.id}) — ${p.estado.toUpperCase()}`,
+    `   📷 ${p.fotos ? `fotos de las ${horaCorta(p.fotos.ts)}` : 'falta marcar las fotos'}` +
+      ` · 🎼 ${p.cancion ? `canción de las ${horaCorta(p.cancion.ts)}` : 'falta marcar la canción'}`,
+  ]
+  if (p.render?.downloadUrl) partes.push(`   Video: ${p.render.downloadUrl}`)
+  else if (p.render && p.estado === 'pendiente') partes.push(`   El último intento terminó en ${p.render.status}: se puede volver a hacer.`)
+  return partes.join('\n')
+}
+
+const horaCorta = (ts: string) =>
+  new Date(Number(ts) * 1000).toLocaleString('es-CO', {
+    timeZone: process.env.WHATSAPP_ZONA_HORARIA ?? 'America/Bogota',
+    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  })
+
+const opcionPedido = z.string().optional().describe(
+  'Id del pedido de WhatsApp (lo da bajar_marcados_whatsapp). Marca el pedido como hecho cuando el ' +
+  'video termina, para no repetirlo. Si las fotos o la canción vienen de bajar_marcados_whatsapp se toma solo.',
+)
 
 const opcionWebhook = z.string().url().optional().describe(
   'URL a la que el backend hace POST cuando el render termina (ej. un nodo Webhook de n8n). ' +
@@ -198,17 +248,21 @@ server.registerTool(
       '9:16 para celular, con los subtítulos del editor y la exportación H.264 de ' +
       'siempre. Devuelve el jobId y el link donde va a quedar el mp4. Para saber cuándo ' +
       'termina: pasar webhook (recomendado en automatizaciones como n8n) o consultar estado_video.',
-    inputSchema: { ...opcionesVideo, webhook: opcionWebhook },
+    inputSchema: { ...opcionesVideo, webhook: opcionWebhook, pedido: opcionPedido },
   },
   async (args) => {
+    const { webhook, pedido: pedidoDado } = args as { webhook?: string; pedido?: string }
+    const pedido = pedidoDado ?? [args.audio, ...args.imagenes]
+      .map((r) => (r ? pedidoDeArchivo.get(r) : undefined)).find(Boolean)
     const { config, notas } = await prepararConfig(args)
-    const webhook = (args as { webhook?: string }).webhook
-    const jobId = await renderizar(config, false, webhook)
+    const jobId = await renderizar(config, false, webhook, pedido)
+    if (pedido) reservados.delete(pedido)
     return texto([
       resumen(config),
       ...notas,
       '',
       `jobId: ${jobId}`,
+      ...(pedido ? [`Pedido: ${pedido} (queda como hecho cuando el video termine)`] : []),
       `Link de descarga (cuando termine): ${linkDescarga(jobId)}`,
       webhook
         ? `Cuando termine, el backend avisa por POST a ${webhook}.`
@@ -280,41 +334,108 @@ server.registerTool(
       config: z.record(z.string(), z.unknown()).describe('VideoConfig completo.'),
       rapido: z.boolean().optional().describe('Render rápido a media resolución, para probar.'),
       webhook: opcionWebhook,
+      pedido: opcionPedido,
     },
   },
-  async ({ config, rapido, webhook }) => {
-    const jobId = await renderizar(config as unknown as VideoConfig, rapido ?? false, webhook)
+  async ({ config, rapido, webhook, pedido }) => {
+    const jobId = await renderizar(config as unknown as VideoConfig, rapido ?? false, webhook, pedido)
+    if (pedido) reservados.delete(pedido)
     return texto(`jobId: ${jobId}\nLink de descarga (cuando termine): ${linkDescarga(jobId)}\n${webhook ? `El backend avisa a ${webhook} al terminar.` : 'Consultá el avance con estado_video.'}`)
+  },
+)
+
+server.registerTool(
+  'pedidos_whatsapp',
+  {
+    title: 'Pedidos de video de un cliente',
+    description:
+      'Lista los pedidos de video marcados en el chat de un cliente. En el chat el equipo ' +
+      'reacciona con 📷 a la primera foto (o al álbum) y con 🎼 a la canción; cada 📷 se ' +
+      'empareja con la 🎼 más cercana y forma un pedido. Estados: PENDIENTE (listo para ' +
+      'hacer), EN PROCESO (renderizando), HECHO (con link del video) o INCOMPLETO (falta una marca).',
+    inputSchema: {
+      numero: z.string().describe('Teléfono del cliente.'),
+    },
+  },
+  async ({ numero }) => {
+    const pedidos = await pedidosConEstado(numero)
+    if (!pedidos.length) {
+      return texto(`No hay marcas en el chat de ${numero}: reaccioná con 📷 a la primera foto (o al álbum) y con 🎼 a la canción.`)
+    }
+    const pendientes = pedidos.filter((p) => p.estado === 'pendiente').length
+    return texto([
+      ...pedidos.map(describirPedido),
+      '',
+      pendientes
+        ? `${pendientes} pendiente(s). bajar_marcados_whatsapp baja el más antiguo; o pasale el id de otro.`
+        : 'No hay pedidos pendientes.',
+    ].join('\n'))
   },
 )
 
 server.registerTool(
   'bajar_marcados_whatsapp',
   {
-    title: 'Bajar lo marcado con reacciones',
+    title: 'Bajar un pedido marcado con reacciones',
     description:
       'LA FORMA PREFERIDA de juntar el material de un cliente. En su chat de WhatsApp el ' +
-      'equipo reacciona con 📷 a la primera foto (o al álbum) y con 🎼 a la canción. Esta ' +
-      'herramienta busca las marcas más recientes y baja esas fotos (todas las del álbum, ' +
-      'en orden) y esa canción, listas para crear_video. Si falta alguna marca, avisa: en ' +
-      'ese caso usar ver_medios_whatsapp / bajar_medios_whatsapp.',
+      'equipo reacciona con 📷 a la primera foto (o al álbum) y con 🎼 a la canción; cada par ' +
+      'es un pedido. Sin `pedido`, baja el pedido PENDIENTE más antiguo (los ya hechos o en ' +
+      'proceso se saltan, así no se repite un video). Devuelve las fotos en orden, la canción ' +
+      'y el id del pedido, listos para crear_video. Si un cliente pidió varios videos, ' +
+      'llamarla de nuevo después de crear_video baja el siguiente. Para ver todos: pedidos_whatsapp.',
     inputSchema: {
       numero: z.string().describe('Teléfono del cliente.'),
+      pedido: z.string().optional().describe(
+        'Id de un pedido (de pedidos_whatsapp) para bajar ese, aunque ya esté hecho (para rehacerlo).',
+      ),
     },
   },
-  async ({ numero }) => {
-    const r = await bajarMarcados({ numero })
+  async ({ numero, pedido: pedidoId }) => {
+    const pedidos = await pedidosConEstado(numero)
+    if (!pedidos.length) {
+      return texto(`No hay marcas en el chat de ${numero}: reaccioná con 📷 a la primera foto (o al álbum) y con 🎼 a la canción.`)
+    }
+    const elegido = pedidoId
+      ? pedidos.find((p) => p.id === pedidoId)
+      : pedidos.find((p) => p.estado === 'pendiente')
+    if (!elegido) {
+      return texto([
+        pedidoId ? `No existe el pedido ${pedidoId} en el chat de ${numero}.` : `No hay pedidos pendientes en el chat de ${numero}.`,
+        '',
+        ...pedidos.map(describirPedido),
+      ].join('\n'))
+    }
+    const r = await bajarPedido(elegido)
     const ok = r.fotos.filter((f) => f.ruta)
+    const listo = ok.length > 0 && !!r.cancion?.ruta
+    if (listo) {
+      reservados.set(elegido.id, Date.now())
+      for (const f of [...ok, r.cancion!]) pedidoDeArchivo.set(f.ruta!, elegido.id)
+    }
+
     const mal = r.fotos.filter((f) => f.error)
+    const otrosPendientes = pedidos.filter((p) => p.estado === 'pendiente' && p.id !== elegido.id).length
+    const avisos = [
+      ...(elegido.estado === 'hecho' ? ['Este pedido YA ESTÁ HECHO: se baja de nuevo porque lo pediste por id.'] : []),
+      ...(elegido.estado === 'en proceso' ? ['Este pedido ya se está renderizando.'] : []),
+      ...(!elegido.completo ? ['Pedido INCOMPLETO: falta una marca.'] : []),
+      ...r.avisos,
+    ]
     return texto([
+      `Pedido ${elegido.numeroDePedido} de ${pedidos.length}: ${elegido.id}`,
       `Carpeta: ${r.carpeta}`,
       `Fotos (📷): ${ok.length}${mal.length ? ` (+${mal.length} que no se pudieron bajar)` : ''}`,
       ...ok.map((f) => `  ${f.ruta}`),
       ...mal.map((f) => `  ${f.hora}: ${f.error}`),
       r.cancion?.ruta ? `Canción (🎼): ${r.cancion.ruta}` : r.cancion?.error ? `Canción (🎼): no se pudo bajar: ${r.cancion.error}` : 'Canción (🎼): no hay',
-      ...(r.avisos.length ? ['', 'Avisos:', ...r.avisos.map((a) => `  - ${a}`)] : []),
+      ...(avisos.length ? ['', 'Avisos:', ...avisos.map((a) => `  - ${a}`)] : []),
       '',
-      'Siguiente paso: crear_video con imagenes = las fotos en este orden y audio = la canción.',
+      listo
+        ? `Siguiente paso: crear_video con imagenes = las fotos en este orden, audio = la canción y pedido = "${elegido.id}".`
+        : `NO SE PUEDE HACER EL VIDEO de este pedido: ${!ok.length ? 'no se pudo bajar ninguna foto' : 'no se pudo bajar la canción'}. ` +
+          'Avisarle al equipo para que pida que se reenvíe y se vuelva a marcar.',
+      ...(otrosPendientes ? [`Después quedan ${otrosPendientes} pedido(s) pendiente(s) más de este cliente.`] : []),
     ].join('\n'))
   },
 )

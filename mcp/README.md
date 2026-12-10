@@ -6,12 +6,13 @@ Servidor MCP para que un agente arme videos con el video maker: bajar lo que man
 
 | Herramienta | Qué hace |
 |---|---|
-| `bajar_marcados_whatsapp` | **La forma preferida.** Busca en el chat las reacciones nuestras 📷 (primera foto o álbum) y 🎼 (canción) y baja esas fotos, todas las del álbum y en orden, y esa canción. Solo pide el número. |
+| `pedidos_whatsapp` | Lista los pedidos de video marcados en el chat (cada 📷 con su 🎼) y su estado: pendiente, en proceso, hecho (con link) o incompleto. |
+| `bajar_marcados_whatsapp` | **La forma preferida.** Baja el pedido pendiente más antiguo del chat: las fotos (todas las del álbum, en orden), la canción y el id del pedido. Solo pide el número; con `pedido` baja uno puntual (por ejemplo, para rehacerlo). |
 | `ver_medios_whatsapp` | Lista por minuto las fotos, audios y videos de un número en un día (no lee textos). Muestra duración de cada audio y si es nota de voz. |
 | `bajar_medios_whatsapp` | Baja y descifra los medios de un rango de horas y devuelve las rutas locales, en orden. La canción suele ser un audio *enviado por nosotros*: usar `incluirEnviados: true`. |
 | `letra_cancion` | Transcribe la canción y devuelve la letra, para escribir el título y el subtítulo de la placa. `crear_video` reutiliza esa transcripción. |
 | `previsualizar_video` | Renderiza un solo cuadro (PNG) para revisar antes del render completo. |
-| `crear_video` | Sube fotos y canción, transcribe (Whisper), arma el proyecto y lo manda a renderizar. Devuelve un `jobId`. |
+| `crear_video` | Sube fotos y canción, transcribe (Whisper), arma el proyecto y lo manda a renderizar. Devuelve un `jobId`. Con `pedido` (o si el material vino de `bajar_marcados_whatsapp`) el pedido queda como hecho al terminar. |
 | `estado_video` | Avance del render; cuando termina baja el mp4 (`guardarEn`). |
 | `renderizar_config` | Renderiza un `VideoConfig` crudo, para lo que las otras no cubren. |
 
@@ -32,11 +33,17 @@ Definidos en `src/buildConfig.ts` (`FUENTE_TITULO`, `FUENTE_SUBTITULOS`); tienen
 
 **Con marcas (preferido).** En el chat del cliente, reaccionar con 📷 (o 📸) a la primera foto del álbum y con 🎼 (o 🎵, 🎶) a la canción. Luego:
 
-1. `bajar_marcados_whatsapp { numero: "3209911919" }` → fotos + canción.
+1. `bajar_marcados_whatsapp { numero: "3209911919" }` → fotos + canción + id del pedido.
 2. `letra_cancion { audio }` → elegir `titulo` y `subtituloTitulo` acordes a la canción.
-3. `crear_video { imagenes, audio, titulo, subtituloTitulo }` → `estado_video { jobId, guardarEn }`.
+3. `crear_video { imagenes, audio, titulo, subtituloTitulo, pedido }` → `estado_video { jobId, guardarEn }`.
+4. Si el cliente pidió más videos, volver al paso 1: baja el siguiente pendiente.
 
-Se usan las marcas más recientes de ese chat. Si la 📷 está en una foto suelta (no en un álbum), se toma esa y las que siguen sin pausas de más de 2 minutos.
+**Pedidos.** Un cliente puede pedir varios videos en el mismo chat. Cada 📷 se empareja con la 🎼 más cercana en el tiempo (hasta 24 h): cada par es un pedido. Un 📷 o una 🎼 sin pareja es un pedido *incompleto* y no se hace, así nunca se mezclan las fotos de un video con la canción de otro. **Regla de trabajo: marcar cada pedido completo (📷 + 🎼) antes del siguiente.**
+
+- Cuenta solo la reacción vigente de cada mensaje: si se quita o se cambia por otro emoji, ese mensaje deja de estar marcado.
+- El backend guarda qué pedido generó cada render (`GET /api/pedidos?ids=…`). Un pedido con video terminado es *hecho* y `bajar_marcados_whatsapp` lo salta; si el render falló o se interrumpió, vuelve a *pendiente*.
+- Después de bajar un pedido, el MCP lo reserva 30 minutos para que dos ejecuciones seguidas (por ejemplo, de n8n) no hagan el mismo video.
+- Si la 📷 está en una foto suelta (no en un álbum), se toma esa y las que siguen sin pausas de más de 2 minutos.
 
 **Sin marcas.**
 

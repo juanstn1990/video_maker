@@ -20,7 +20,7 @@ Las fuentes de Google que use un video las baja el render solo y espera a tenerl
 
 El MCP se despliega aparte con `mcp/Dockerfile` (modo HTTP para n8n); variables y pasos en `mcp/README.md`.
 
-Convención del equipo: en el chat del cliente se reacciona con 📷 a la primera foto (o al álbum) y con 🎼 a la canción. La herramienta del MCP `bajar_marcados_whatsapp` las encuentra sola; es la forma preferida de juntar el material (ver `mcp/README.md`).
+Convención del equipo: en el chat del cliente se reacciona con 📷 a la primera foto (o al álbum) y con 🎼 a la canción. Cada par 📷 + 🎼 es un *pedido*; un cliente puede tener varios. `bajar_marcados_whatsapp` baja el pedido pendiente más antiguo y salta los que ya tienen video; es la forma preferida de juntar el material (ver `mcp/README.md`).
 
 ## Fotos
 
