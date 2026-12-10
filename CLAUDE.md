@@ -18,6 +18,8 @@ Las fuentes de Google que use un video las baja el render solo y espera a tenerl
 
 ## Material de WhatsApp
 
+El MCP se despliega aparte con `mcp/Dockerfile` (modo HTTP para n8n); variables y pasos en `mcp/README.md`.
+
 Convención del equipo: en el chat del cliente se reacciona con 📷 a la primera foto (o al álbum) y con 🎼 a la canción. La herramienta del MCP `bajar_marcados_whatsapp` las encuentra sola; es la forma preferida de juntar el material (ver `mcp/README.md`).
 
 ## Fotos

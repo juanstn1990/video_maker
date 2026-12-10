@@ -90,6 +90,32 @@ Sin webhook, n8n puede consultar `GET {backend}/api/jobs/{jobId}` con un *Wait* 
 
 El backend arma `downloadUrl` con su variable `PUBLIC_BASE_URL` (si no, con la dirección por la que lo llamaron). Los renders quedan en `RENDERS_DIR` con su estado en `<jobId>.json`, así que los links sobreviven a reinicios: en Docker, `RENDERS_DIR` tiene que ser un volumen.
 
+## Despliegue en producción (EasyPanel)
+
+El MCP va como **servicio aparte** del video maker, con su propia imagen (`mcp/Dockerfile`).
+
+1. **Usuario de sólo lectura en el Postgres de Evolution** (no usar `postgres`):
+   ```sql
+   CREATE ROLE mcp_lector LOGIN PASSWORD '<clave larga>';
+   GRANT CONNECT ON DATABASE evolution TO mcp_lector;
+   GRANT USAGE ON SCHEMA public TO mcp_lector;
+   GRANT SELECT ON "Message", "Instance" TO mcp_lector;
+   ```
+2. **Servicio nuevo** tipo App, desde el repo de GitHub: *Build path* `/mcp`, *Dockerfile* `Dockerfile`. Puerto interno `3333`.
+3. **Variables de entorno** del servicio:
+   ```
+   EVOLUTION_DB_URL=postgres://mcp_lector:<clave>@<servicio-postgres-de-evolution>:5432/evolution
+   MCP_HTTP_TOKEN=<token largo al azar>
+   VIDEO_MAKER_URL=http://<servicio-video-maker>:3001
+   VIDEO_MAKER_PUBLIC_URL=https://<dominio-público-del-video-maker>
+   ```
+   Con los nombres internos de EasyPanel (mismo proyecto) el Postgres no necesita el puerto 5432 abierto a internet. `MCP_HTTP_PORT` ya viene en `3333` en la imagen.
+4. **En el servicio del video maker** agregar `PUBLIC_BASE_URL=https://<dominio-público-del-video-maker>` (para el link que llega al webhook). `OPENAI_API_KEY` ya la tiene: la transcripción la hace el backend.
+5. **Dominio**: si n8n está en el mismo proyecto, no hace falta; n8n usa `http://<servicio-mcp>:3333/mcp`. Si está en otro servidor, publicarlo con HTTPS.
+6. Verificar: `GET /salud` → `{"ok":true}`. La imagen trae healthcheck con eso.
+
+Lo que el MCP baja de WhatsApp queda en `/tmp/video-maker-mcp` del contenedor y se sube al backend; no necesita volumen.
+
 ## Notas
 
 - Evolution no guarda los archivos (salvo S3/MinIO activado): se bajan de WhatsApp y se descifran con la llave del mensaje. Las URLs de WhatsApp vencen a las semanas; si algo ya no se puede bajar, la herramienta lo dice.
