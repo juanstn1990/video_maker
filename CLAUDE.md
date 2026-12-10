@@ -8,7 +8,7 @@ Editor de videos (slideshows de fotos con canción y subtítulos): `frontend/` (
 - **Títulos: Agbalumo, 90 px.**
 - **Subtítulos: ADLaM Display, 72 px.**
 - **Videos del MCP: 720×1280 (vertical) a 14 fps.** Renderizan unas 2,3 veces más rápido que a 1080×1920 y 30 fps, y en WhatsApp se ven igual. Los tamaños de letra de arriba son sobre 1080 de ancho: a 720 el MCP los escala (60 / 48 px) para que se vean igual. Definido en `mcp/src/buildConfig.ts` (`VERTICAL`, `FPS_POR_DEFECTO`).
-- **Fotos repetidas:** con canción y menos de 10 fotos, el MCP las pasa dos veces seguidas para que el video no se vea quieto (`MIN_FOTOS_SIN_REPETIR`).
+- **Fotos de unos 5 segundos:** con canción, el MCP repite las fotos en orden (1, 2, 3… 1, 2, 3…) las veces que haga falta para que cada una dure unos 5 s (≈1 s de transición + 4 s sola) y llenen la canción; si hay muchas fotos no repite y van un poco más rápido (mínimo 2 s). `SEGUNDOS_POR_FOTO` en `mcp/src/buildConfig.ts`; `segundosPorImagen` lo cambia para un video y `repetirFotos: false` lo apaga.
 - **Transiciones "variadas" por defecto** en el MCP: alterna desenfoque, luz cálida, zoom con estela, empuje, destello, cubo y corazón (`RUEDA_TRANSICIONES`). Las transiciones viven en `frontend/src/remotion/utils/transitions.ts`; sus duraciones se repiten en `mcp/src/buildConfig.ts` y tienen que coincidir.
 - **Fondo difuso:** la foto de adelante tiene su propio zoom suave del 92% al 100% (nunca se corta) y el fondo va desenfocado al 1,25% del ancho.
 
@@ -19,6 +19,10 @@ Están definidos en dos lugares, que tienen que coincidir:
 No cambiarlos salvo que el usuario lo pida. Si un video armado a mano (`renderizar_config` o JSON propio) trae títulos o subtítulos, usar estas mismas fuentes y tamaños.
 
 Las fuentes de Google que use un video las baja el render solo y espera a tenerlas (`frontend/src/remotion/utils/useVideoFonts.ts`). Una fuente nueva para el selector del editor se agrega en `FONT_OPTIONS` y `GOOGLE_FONTS_URL` (`frontend/src/constants/fonts.ts`).
+
+## Render
+
+El backend renderiza por defecto con el **render rápido** (`backend/src/utils/renderCanvas.ts`): abre en su Chrome la página de `frontend/src/renderer/servidor.ts`, que dibuja en canvas con el mismo `VideoRenderer` del exportador del editor, en tramos paralelos; ffmpeg los une y pega la canción. Es unas 10 veces más rápido que Remotion, que queda de respaldo si algo falla (`RENDER_MOTOR=remotion` para usarlo siempre). Por eso **todo efecto visual existe dos veces**: en los componentes de Remotion y en `VideoRenderer.ts`. Las transiciones se describen una sola vez, en números (`efectoEntrada`/`efectoSalida` en `transitions.ts`), y cada motor las dibuja: un cambio ahí sirve para los dos; uno en `ImageSlide`, `TitleSlide` o `SubtitleLayer` hay que repetirlo en `VideoRenderer.ts`.
 
 ## Material de WhatsApp
 

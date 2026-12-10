@@ -38,6 +38,15 @@ async function cargarFamilia(familia: string): Promise<void> {
   cargadas.add(familia)
 }
 
+/** Baja todas las fuentes del video (sin esperar más de `limiteMs`). */
+export async function cargarFuentes(config: VideoConfig, limiteMs = 20_000): Promise<void> {
+  const familias = fontsUsadas(config)
+  await Promise.race([
+    Promise.all(familias.map(cargarFamilia)),
+    new Promise<void>((ok) => setTimeout(ok, limiteMs)),
+  ])
+}
+
 /**
  * Frena el render hasta que estén cargadas las fuentes del video. Sin esto,
  * los primeros cuadros (o todos) salen con la fuente de respaldo: Chromium

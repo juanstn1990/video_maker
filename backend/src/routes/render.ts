@@ -4,7 +4,12 @@ import { renderMedia, renderStill, selectComposition } from '@remotion/renderer'
 import path from 'path'
 import fs from 'fs'
 import { v4 as uuidv4 } from 'uuid'
+import express from 'express'
 import type { VideoConfig } from '../types/video'
+import { renderCanvas, prepararPagina, PAGINA_ESTATICA, tramoAutorizado, archivoTramo, usarUploads } from '../utils/renderCanvas'
+import { UPLOADS_DIR } from './upload'
+
+usarUploads(UPLOADS_DIR)
 
 export const RENDERS_DIR = process.env.RENDERS_DIR || '/tmp/vm_renders'
 fs.mkdirSync(RENDERS_DIR, { recursive: true })
@@ -337,7 +342,78 @@ function rewriteMediaUrls(config: VideoConfig): VideoConfig {
   ) as VideoConfig
 }
 
+/**
+ * Motor de render: 'canvas' (rápido, renderer/servidor.ts del frontend) o
+ * 'remotion'. Con 'canvas', si algo falla se vuelve a intentar con Remotion.
+ */
+const MOTOR = (process.env.RENDER_MOTOR || 'canvas').toLowerCase()
+
+// La página del render rápido y la subida de sus tramos (solo desde el mismo servidor).
+renderRouter.use('/render-canvas', express.static(PAGINA_ESTATICA))
+renderRouter.post(
+  '/render-canvas/tramo/:jobId/:n',
+  express.raw({ type: '*/*', limit: '4gb' }),
+  (req: Request, res: Response) => {
+    const jobId = String(req.params.jobId)
+    const n = Number(req.params.n)
+    if (!ID_VALIDO.test(jobId) || !Number.isInteger(n) || n < 0 || !tramoAutorizado(jobId, String(req.query.token ?? ''))) {
+      res.status(403).end()
+      return
+    }
+    fs.writeFileSync(archivoTramo(jobId, n), req.body as Buffer)
+    res.status(204).end()
+  },
+)
+if (MOTOR === 'canvas') {
+  prepararPagina()
+    .then(() => console.log('Página del render rápido lista'))
+    .catch((err) => console.error('Render rápido: no se pudo armar la página:', err))
+}
+
 async function runRender(jobId: string, config: VideoConfig, fastMode: boolean) {
+  if (MOTOR === 'canvas' && !fastMode) {
+    const job = jobs.get(jobId)!
+    const inicio = Date.now()
+    try {
+      job.status = 'rendering'
+      job.progress = 5
+      job.message = 'Renderizando...'
+      const outputFile = path.join(RENDERS_DIR, `${jobId}.mp4`)
+      await renderCanvas({
+        jobId,
+        config: rewriteMediaUrls(config),
+        base: `http://localhost:${BACKEND_PORT}`,
+        salida: outputFile,
+        cancelado: () => !!jobs.get(jobId)?.cancelled,
+        onProgress: (f) => {
+          const j = jobs.get(jobId)!
+          j.progress = 5 + Math.round(f * 90)
+          j.message = `Renderizando... ${Math.round(f * 100)}%`
+        },
+      })
+      const j = jobs.get(jobId)!
+      if (j.cancelled) {
+        fs.rmSync(outputFile, { force: true })
+        j.status = 'cancelled'
+        j.message = 'Cancelado'
+        return
+      }
+      console.log(`Render rápido ${jobId}: ${((Date.now() - inicio) / 1000).toFixed(1)} s`)
+      j.status = 'completed'
+      j.progress = 100
+      j.message = 'Video listo'
+      j.outputFile = outputFile
+      return
+    } catch (err) {
+      const j = jobs.get(jobId)!
+      if (j.cancelled) { j.status = 'cancelled'; j.message = 'Cancelado'; return }
+      console.error('Render rápido falló, se usa Remotion:', err)
+    }
+  }
+  return runRenderRemotion(jobId, config, fastMode)
+}
+
+async function runRenderRemotion(jobId: string, config: VideoConfig, fastMode: boolean) {
   const job = jobs.get(jobId)!
 
   try {
