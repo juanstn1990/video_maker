@@ -4,6 +4,7 @@ import path from 'path'
 import fs from 'fs'
 import { v4 as uuidv4 } from 'uuid'
 import { UPLOADS_DIR } from './upload'
+import { corregirConLetra } from '../utils/lyricsAlign'
 
 export const transcribeRouter = Router()
 
@@ -227,13 +228,21 @@ transcribeRouter.post('/transcribe', async (req: Request, res: Response) => {
             text: seg.text.trim(),
           }))
 
-    // Step 2: If lyrics provided, use GPT-4o to align and correct
-    // Note: word timestamps are dropped when lyrics correction is applied
-    // because GPT reorders/rewrites the text
+    // Step 2: con la letra, se corrige el TEXTO palabra por palabra sin tocar
+    // los tiempos (utils/lyricsAlign.ts). Antes lo hacía GPT reescribiendo
+    // los segmentos y los subtítulos se desincronizaban del audio.
     let corrected = false
     if (lyrics && lyrics.trim().length > 10) {
-      rawSegments = await alignWithLyrics(client, rawSegments, lyrics)
-      corrected = true
+      if (rawSegments.some((s) => s.words?.length)) {
+        const r = corregirConLetra(rawSegments, lyrics, { maxSegundos: effectiveMaxDuration, maxCaracteres: effectiveMaxChars })
+        rawSegments = r.segmentos
+        corrected = true
+        console.log(`Transcripción: ${r.cambios} palabra(s) corregidas con la letra`)
+      } else {
+        // Sin tiempos por palabra no se puede alinear: mejor la versión de GPT que nada.
+        rawSegments = await alignWithLyrics(client, rawSegments, lyrics)
+        corrected = true
+      }
     }
 
     const subtitles: Subtitle[] = rawSegments.map((seg) => ({
@@ -241,7 +250,7 @@ transcribeRouter.post('/transcribe', async (req: Request, res: Response) => {
       text: seg.text.trim(),
       startSeconds: seg.startSeconds,
       endSeconds: seg.endSeconds,
-      words: corrected ? undefined : seg.words,
+      words: seg.words,
     }))
 
     res.json({ subtitles, corrected })

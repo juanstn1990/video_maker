@@ -44,6 +44,7 @@ Definidos en `src/buildConfig.ts` (`FUENTE_TITULO`, `FUENTE_SUBTITULOS`); tienen
 - El backend guarda qué pedido generó cada render (`GET /api/pedidos?ids=…`). Un pedido con video terminado es *hecho* y `bajar_marcados_whatsapp` lo salta; si el render falló o se interrumpió, vuelve a *pendiente*.
 - Después de bajar un pedido, el MCP lo reserva 30 minutos para que dos ejecuciones seguidas (por ejemplo, de n8n) no hagan el mismo video.
 - Si la 📷 está en una foto suelta (no en un álbum), se toma esa y las que siguen sin pausas de más de 2 minutos.
+- **Letra aprobada:** `bajar_marcados_whatsapp` busca en el chat la última letra que le mandamos al cliente (con `[Verse]`, `[Chorus]`, `[Coro]`...) antes de la canción, hasta 7 días antes, y la guarda como `letra.txt` junto a la canción. `crear_video` y `letra_cancion` la usan solas para corregir los subtítulos, así los nombres salen como se aprobaron y no como los entiende Whisper. Solo se leen mensajes nuestros, nunca los del cliente.
 
 **Sin marcas.**
 
