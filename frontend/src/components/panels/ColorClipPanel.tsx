@@ -19,6 +19,18 @@ const TRANSITIONS = [
   { value: 'zoomOut', label: 'Zoom Out' },
   { value: 'wipeLeft', label: 'Wipe Izquierda' },
   { value: 'wipeRight', label: 'Wipe Derecha' },
+  { value: 'blurDissolve', label: '✨ Desenfoque' },
+  { value: 'lightLeak', label: '✨ Luz cálida' },
+  { value: 'flash', label: '✨ Destello' },
+  { value: 'zoomBlur', label: '✨ Zoom con estela' },
+  { value: 'pushLeft', label: '✨ Empujar izquierda' },
+  { value: 'pushRight', label: '✨ Empujar derecha' },
+  { value: 'whipPan', label: '✨ Paneo rápido' },
+  { value: 'cube', label: '✨ Cubo' },
+  { value: 'iris', label: '✨ Círculo' },
+  { value: 'heart', label: '✨ Corazón' },
+  { value: 'fadeBlack', label: '✨ Fundido a negro' },
+  { value: 'fadeWhite', label: '✨ Fundido a blanco' },
 ]
 
 const ANIMATIONS: { value: TextAnimation; label: string }[] = [

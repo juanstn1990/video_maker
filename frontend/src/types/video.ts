@@ -22,6 +22,18 @@ export type TransitionType =
   | 'zoomOut'
   | 'wipeLeft'
   | 'wipeRight'
+  | 'blurDissolve'
+  | 'fadeBlack'
+  | 'fadeWhite'
+  | 'flash'
+  | 'lightLeak'
+  | 'zoomBlur'
+  | 'pushLeft'
+  | 'pushRight'
+  | 'whipPan'
+  | 'cube'
+  | 'iris'
+  | 'heart'
 
 export interface TransitionConfig {
   type: TransitionType

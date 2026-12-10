@@ -27,6 +27,8 @@ export type TransitionType =
   | 'none' | 'crossfade' | 'fade'
   | 'slideLeft' | 'slideRight' | 'slideUp' | 'slideDown'
   | 'zoomIn' | 'zoomOut' | 'wipeLeft' | 'wipeRight'
+  | 'blurDissolve' | 'fadeBlack' | 'fadeWhite' | 'flash' | 'lightLeak' | 'zoomBlur'
+  | 'pushLeft' | 'pushRight' | 'whipPan' | 'cube' | 'iris' | 'heart'
 
 export interface TransitionConfig {
   type: TransitionType

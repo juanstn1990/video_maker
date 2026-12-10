@@ -8,6 +8,9 @@ Editor de videos (slideshows de fotos con canción y subtítulos): `frontend/` (
 - **Títulos: Agbalumo, 90 px.**
 - **Subtítulos: ADLaM Display, 72 px.**
 - **Videos del MCP: 720×1280 (vertical) a 14 fps.** Renderizan unas 2,3 veces más rápido que a 1080×1920 y 30 fps, y en WhatsApp se ven igual. Los tamaños de letra de arriba son sobre 1080 de ancho: a 720 el MCP los escala (60 / 48 px) para que se vean igual. Definido en `mcp/src/buildConfig.ts` (`VERTICAL`, `FPS_POR_DEFECTO`).
+- **Fotos repetidas:** con canción y menos de 10 fotos, el MCP las pasa dos veces seguidas para que el video no se vea quieto (`MIN_FOTOS_SIN_REPETIR`).
+- **Transiciones "variadas" por defecto** en el MCP: alterna desenfoque, luz cálida, zoom con estela, empuje, destello, cubo y corazón (`RUEDA_TRANSICIONES`). Las transiciones viven en `frontend/src/remotion/utils/transitions.ts`; sus duraciones se repiten en `mcp/src/buildConfig.ts` y tienen que coincidir.
+- **Fondo difuso:** la foto de adelante tiene su propio zoom suave del 92% al 100% (nunca se corta) y el fondo va desenfocado al 1,25% del ancho.
 
 Están definidos en dos lugares, que tienen que coincidir:
 - `frontend/src/constants/fonts.ts` → `TITLE_DEFAULT_FONT`, `SUBTITLE_DEFAULT_FONT` (editor web).

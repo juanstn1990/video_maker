@@ -9,7 +9,7 @@ import type { ImageFitMode, VideoResolution } from '../types/video'
 export const BLUR_BACKDROP = {
   // Radio del desenfoque como fracción del ancho del lienzo, para que se vea
   // igual en 720x1280 que en 1080x1920.
-  radiusRatio: 0.025,
+  radiusRatio: 0.0125,
   // El fondo se agranda un poco: el desenfoque "chupa" píxeles de afuera del
   // borde y sin este margen quedan esquinas lavadas.
   scale: 1.12,

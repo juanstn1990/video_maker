@@ -1,6 +1,6 @@
 import { AbsoluteFill, Img, useCurrentFrame, useVideoConfig } from 'remotion'
 import type { ImageClipConfig } from '../types/video'
-import { applyKenBurns } from './utils/kenBurns'
+import { applyKenBurns, movimientoFotoEntera } from './utils/kenBurns'
 import { BLUR_BACKDROP, blurBackdropRadius } from '../constants/imageFit'
 
 interface Props {
@@ -41,10 +41,14 @@ export const ImageSlide: React.FC<Props> = ({ clip }) => {
 
   // Los modos que muestran la foto entera no pueden aplicarle el Ken Burns ni
   // el zoom: cualquier escala mayor a 1 la agranda hasta pasarse del encuadre
-  // y deja de estar completa, que es justo lo que el modo promete. Así que el
-  // movimiento se lo lleva el fondo desenfocado y la foto queda quieta. En
-  // 'contain' no hay fondo, así que el clip simplemente no se mueve.
+  // y deja de estar completa, que es justo lo que el modo promete. En 'blur'
+  // el Ken Burns se lo lleva el fondo desenfocado, y la foto tiene su propio
+  // movimiento suave que nunca pasa de escala 1 (ver movimientoFotoEntera).
+  // En 'contain' no hay fondo, así que el clip no se mueve.
   const showsWholeImage = fitMode === 'blur' || fitMode === 'contain'
+  const fotoEntera = useBlurBackdrop
+    ? movimientoFotoEntera(clip.kenBurns, frame, clip.durationFrames)
+    : { scale: 1, translateX: 0, translateY: 0 }
 
   // Desplazamiento que se ve en pantalla, en % del encuadre. Las variables
   // effective* vienen divididas por su propia escala (así el pan queda en
@@ -79,7 +83,7 @@ export const ImageSlide: React.FC<Props> = ({ clip }) => {
           height: '100%',
           objectFit: useBlurBackdrop ? 'contain' : fitMode,
           transform: showsWholeImage
-            ? `rotate(${rotation}deg)`
+            ? `rotate(${rotation}deg) scale(${fotoEntera.scale}) translate(${fotoEntera.translateX}%, ${fotoEntera.translateY}%)`
             : `rotate(${rotation}deg) scale(${effectiveScale}) translate(${effectiveTx}%, ${effectiveTy}%)`,
           transformOrigin: 'center center',
           filter: filters,
