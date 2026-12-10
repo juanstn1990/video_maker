@@ -160,7 +160,7 @@ const opcionesVideo = {
   titulo: z.string().min(1).describe(
     'OBLIGATORIO. Título de la placa inicial, acorde a la canción: normalmente el nombre de ' +
     'la persona homenajeada (ej. "Swinson Emanuel") o la ocasión ("Feliz cumpleaños Sandra"). ' +
-    'Sacarlo de la letra con letra_cancion. Sale en Agbalumo a 90 px (estándar del negocio).',
+    'Sacarlo de la letra aprobada (bajar_marcados_whatsapp la trae) o de letra_cancion. Sale en Agbalumo (estándar del negocio).',
   ),
   subtituloTitulo: z.string().min(1).describe(
     'OBLIGATORIO. Segunda línea de la placa, debajo del título: una frase corta acorde a la ' +
@@ -169,7 +169,10 @@ const opcionesVideo = {
   ),
   nombre: z.string().optional().describe('Nombre del proyecto.'),
   resolucion: z.enum(['1080x1920', '1920x1080', '1080x1080', '720x1280', '1280x720'])
-    .optional().describe('Por defecto 1080x1920 (9:16 vertical, para celular).'),
+    .optional().describe(
+      'Por defecto 720x1280 (vertical, estándar del negocio: en WhatsApp se ve igual que 1080 y ' +
+      'renderiza más rápido y pesa la mitad). No pasarla salvo que el cliente pida otra.',
+    ),
   fps: z.union([z.literal(14), z.literal(15), z.literal(24), z.literal(30), z.literal(60)]).optional()
     .describe('Por defecto 14 (estándar del negocio: renderiza rápido y en fotos no se nota).'),
   segundosPorImagen: z.number().positive().optional().describe(
@@ -273,7 +276,8 @@ server.registerTool(
   {
     title: 'Letra de la canción',
     description:
-      'Transcribe la canción (Whisper) y devuelve la letra. Usarla ANTES de crear_video para ' +
+      'Transcribe la canción (Whisper) y devuelve la letra. Si bajar_marcados_whatsapp ya trajo ' +
+      'la letra aprobada del chat, NO hace falta: el título y el subtítulo salen de esa letra. Si no, usarla antes de crear_video para ' +
       'escribir el título y el subtítulo de la placa (obligatorios), acordes a la canción: ' +
       'nombre de la persona y una frase de la letra. La transcripción queda guardada y ' +
       'crear_video la reutiliza (no se paga dos veces).',
@@ -306,8 +310,10 @@ server.registerTool(
       'Arma un video con las fotos y la canción y lo manda a renderizar. Sube los ' +
       'medios, genera los subtítulos y devuelve un jobId. Por defecto sale vertical ' +
       '9:16 para celular, con los subtítulos del editor y la exportación H.264 de ' +
-      'siempre. Devuelve el jobId y el link donde va a quedar el mp4. Para saber cuándo ' +
-      'termina: pasar webhook (recomendado en automatizaciones como n8n) o consultar estado_video.',
+      'siempre. Devuelve el jobId y el link donde va a quedar el mp4. El render tarda alrededor de ' +
+      'un minuto: el link se puede dar ya. Para saber cuándo termina: pasar webhook (recomendado ' +
+      'en automatizaciones como n8n) o consultar estado_video una sola vez, después de un minuto. ' +
+      'No hace falta previsualizar_video antes.',
     inputSchema: { ...opcionesVideo, webhook: opcionWebhook, pedido: opcionPedido },
   },
   async (args) => {
@@ -336,9 +342,9 @@ server.registerTool(
   {
     title: 'Previsualizar un frame',
     description:
-      'Renderiza UN SOLO frame del video y lo guarda como PNG para que lo puedas ' +
-      'mirar antes de gastar un render completo. Usa el mismo motor que el render ' +
-      'final, así que lo que se ve acá es lo que va a salir. Mismos parámetros que ' +
+      'Renderiza UN SOLO frame del video y lo guarda como PNG. Normalmente NO hace falta: ' +
+      'el video completo sale en alrededor de un minuto. Usarla solo si piden ver un cuadro ' +
+      'puntual antes de renderizar (tarda: abre Remotion). Mismos parámetros que ' +
       'crear_video. Los medios quedan cacheados, así que después crear_video no los resube.',
     inputSchema: { ...opcionesVideo, segundo: z.number().min(0).optional().describe('Segundo a mirar. Por defecto 2.') },
   },
